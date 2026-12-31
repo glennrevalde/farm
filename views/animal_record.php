@@ -9,8 +9,19 @@ include '../security/checkAccess.php';
 checkAccess('animal_record');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+
+// Animals bought before the farm had its books that are still to be registered (their old purchase records)
+$earlier_purchases = 0;
+try {
+    if (farm_has_table($conn, 'legacy_items')) {
+        $earlier_purchases = (int)$conn->query("SELECT COUNT(*) FROM legacy_items i WHERE i.ITEM_TYPE_ID = 13 AND i.STATUS = 1
+                                                  AND NOT EXISTS (SELECT 1 FROM animal_records ar WHERE ar.ANIMAL_ITEM_ID = i.ITEM_ID)")->fetchColumn();
+    }
+} catch (Exception $e) {
+    $earlier_purchases = 0;
+}
 
 // --- 1. HANDLING FILTERS ---
 $filter_loc  = ($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : ($_GET['f_loc'] ?? '');
@@ -538,9 +549,16 @@ if ($filter_acq !== '') $active_filters++;
                 </button>
                 <input type="file" id="csvUpload" accept=".csv" style="display:none;" onchange="uploadCSV(event)">
 
-                <button class="btn btn-purchase" onclick="openAddModal('purchase', 1)">
+                <?php if (hasAccess('purchases') == 1): ?>
+                <a class="btn btn-purchase" href="animal_purchase.php" title="Register animals bought and record the bill or payment in Accounting">
                     <i class="fa-solid fa-cart-arrow-down"></i> Add Purchased Animal
+                </a>
+                <?php endif; ?>
+                <?php if ($earlier_purchases > 0): ?>
+                <button class="btn btn-ghost" onclick="openAddModal('purchase', 1)" title="Animals bought before Accounting was set up that are not registered yet">
+                    <i class="fa-solid fa-box-archive"></i> Register Earlier Purchase (<?= (int)$earlier_purchases ?>)
                 </button>
+                <?php endif; ?>
                 <button class="btn btn-existing" onclick="openAddModal('existing', 0)">
                     <i class="fa-solid fa-plus"></i> Add Existing / Born
                 </button>
@@ -663,7 +681,7 @@ if ($filter_acq !== '') $active_filters++;
                 </form>
             </div>
             <div class="filter-footer">
-                <a href="animal_records.php" class="btn btn-ghost">Reset Filters</a>
+                <a href="animal_record.php" class="btn btn-ghost">Reset Filters</a>
                 <button type="submit" form="filterForm" class="btn btn-primary"><i class="fa-solid fa-filter"></i> Apply Filters</button>
             </div>
         </div>
@@ -711,7 +729,7 @@ if ($filter_acq !== '') $active_filters++;
                                     <td data-label="Class / Breed">
                                         <div class="animal-type-info">
                                             <span><?php echo htmlspecialchars($data['STAGE_NAME'] ?? 'Unclassified'); ?></span>
-                                            <small><?php echo htmlspecialchars($data['BREED_NAME']); ?></small>
+                                            <small><?php echo htmlspecialchars($data['BREED_NAME'] ?? ''); ?></small>
                                         </div>
                                     </td>
                                     <td data-label="Sex">
@@ -729,8 +747,8 @@ if ($filter_acq !== '') $active_filters++;
                                         <?php echo $data['BIRTH_DATE'] ? date('m/d/Y', strtotime($data['BIRTH_DATE'])) : 'N/A'; ?>
                                     </td>
                                     <td data-label="Weight (Est/Act)" class="val-mono">
-                                        <span style="color:var(--primary);"><?php echo number_format($data['CURRENT_ESTIMATED_WEIGHT'], 2); ?> kg</span><br>
-                                        <span style="color:var(--green);"><?php echo number_format($data['CURRENT_ACTUAL_WEIGHT'], 2); ?> kg</span>
+                                        <span style="color:var(--primary);"><?php echo number_format((float)($data['CURRENT_ESTIMATED_WEIGHT'] ?? 0), 2); ?> kg</span><br>
+                                        <span style="color:var(--green);"><?php echo number_format((float)($data['CURRENT_ACTUAL_WEIGHT'] ?? 0), 2); ?> kg</span>
                                     </td>
                                     <td data-label="Lineage" class="lineage-col">
                                         <span class="dam-tag">D: <?php echo $data['MOTHER_TAG'] ? $data['MOTHER_TAG'] : '-'; ?></span>
@@ -745,8 +763,8 @@ if ($filter_acq !== '') $active_filters++;
                                         ₱<?php echo number_format($data['ACQUISITION_COST'], 2); ?>
                                     </td>
                                     <td data-label="Location" style="font-size:0.8rem; color:var(--text-secondary); line-height:1.4;">
-                                        <strong style="color:var(--text-primary);"><?php echo htmlspecialchars($data['LOCATION_NAME']); ?></strong><br>
-                                        <?php echo htmlspecialchars($data['BUILDING_NAME']); ?> - <?php echo htmlspecialchars($data['PEN_NAME']); ?>
+                                        <strong style="color:var(--text-primary);"><?php echo htmlspecialchars($data['LOCATION_NAME'] ?? ''); ?></strong><br>
+                                        <?php echo htmlspecialchars($data['BUILDING_NAME'] ?? ''); ?> - <?php echo htmlspecialchars($data['PEN_NAME'] ?? ''); ?>
                                     </td>
                                     <td data-label="Actions">
                                         <div class="actions">
@@ -859,6 +877,7 @@ if ($filter_acq !== '') $active_filters++;
                                         <th>Tag No *</th>
                                         <th>Sex *</th>
                                         <th>Birth Date *</th>
+                                        <th>Acq. Cost</th>
                                         <th>Location *</th>
                                         <th>Building *</th>
                                         <th>Pen *</th>
@@ -1191,6 +1210,10 @@ if ($filter_acq !== '') $active_filters++;
         });
 
         document.addEventListener('DOMContentLoaded', () => {
+            // opened from Animal Purchases to register animals bought before Accounting was set up
+            if (new URLSearchParams(location.search).get('register_earlier') === '1' && <?= $earlier_purchases > 0 ? 'true' : 'false' ?>) {
+                openAddModal('purchase', 1);
+            }
             const rows = document.querySelectorAll('#animal-table tr');
             if(rows.length === 0) {
                 const emptyEl = document.getElementById('empty-state-db');
@@ -1644,30 +1667,40 @@ if ($filter_acq !== '') $active_filters++;
             const cols = 5; 
             tbody.innerHTML = `<tr><td colspan="${cols}" style="text-align:center; padding: 20px; color:var(--text-muted);"><i class="fa-solid fa-spinner fa-spin me-2"></i>Loading inventory...</td></tr>`;
             
+            // Get currently added item IDs
+            const existingIds = Array.from(document.querySelectorAll('#bulk-table-body .bulk-item-id')).map(el => String(el.value));
+
             fetch('../process/getAvailablePurchasedAnimals.php').then(r=>r.json()).then(data=>{
                 if(data.success && data.items.length > 0) {
                     tbody.innerHTML = data.items.map(i => {
                         if (targetBodyId === 'add-purchase-table-body') {
                             const itemData = encodeURIComponent(JSON.stringify(i));
+                            const isChecked = existingIds.includes(String(i.ITEM_ID)) ? 'checked' : '';
                             return `<tr>
-                                <td style="text-align:center;"><input type="checkbox" class="purchase-cb" data-item="${itemData}" style="width:16px;height:16px; cursor:pointer; accent-color:var(--primary);"></td>
+                                <td style="text-align:center;"><input type="checkbox" class="purchase-cb" data-item="${itemData}" ${isChecked} style="width:16px;height:16px; cursor:pointer; accent-color:var(--primary);"></td>
                                 <td data-label="ID" class="val-mono">#${i.ITEM_ID}</td>
-                                <td data-label="Name" style="font-weight:600; color:var(--text-primary);">${i.ITEM_NAME}</td>
+                                <td data-label="Name" style="font-weight:600; color:var(--text-primary);">${fpEsc(i.ITEM_NAME)}</td>
                                 <td data-label="Cost" class="val-mono" style="color:var(--text-secondary);">₱${i.UNIT_COST}</td>
                                 <td data-label="Location" style="font-size:0.8rem; color:var(--text-secondary);">${i.LOCATION_NAME || '-'}</td>
                             </tr>`;
                         } else {
                             return `<tr>
                                 <td data-label="ID" class="val-mono">#${i.ITEM_ID}</td>
-                                <td data-label="Name" style="font-weight:600; color:var(--text-primary);">${i.ITEM_NAME}</td>
+                                <td data-label="Name" style="font-weight:600; color:var(--text-primary);">${fpEsc(i.ITEM_NAME)}</td>
                                 <td data-label="Cost" class="val-mono" style="color:var(--text-secondary);">₱${i.UNIT_COST}</td>
                                 <td data-label="Location" style="font-size:0.8rem; color:var(--text-secondary);">${i.LOCATION_NAME || '-'}</td>
                                 <td data-label="Action" style="text-align:center;">
-                                    <button type="button" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);" onclick="selectEditPurchaseItem('${i.ITEM_ID}', '${i.LOCATION_ID}', '${i.BUILDING_ID}', '${i.PEN_ID}', '${i.ITEM_NAME}', '${i.UNIT_COST}')">Select</button>
+                                    <button type="button" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);" onclick="selectEditPurchaseItem('${i.ITEM_ID}', '${i.LOCATION_ID}', '${i.BUILDING_ID}', '${i.PEN_ID}', '${fpJsArg(i.ITEM_NAME)}', '${i.UNIT_COST}')">Select</button>
                                 </td>
                             </tr>`;
                         }
                     }).join('');
+
+                    if (targetBodyId === 'add-purchase-table-body') {
+                        const allChecked = data.items.length > 0 && data.items.every(i => existingIds.includes(String(i.ITEM_ID)));
+                        document.getElementById('selectAllPurchases').checked = allChecked;
+                    }
+
                 } else { 
                     tbody.innerHTML = `<tr><td colspan="${cols}" style="text-align:center; padding: 20px; color:var(--text-muted);">No unused purchase allocations available.</td></tr>`; 
                 }
@@ -1676,9 +1709,9 @@ if ($filter_acq !== '') $active_filters++;
 
         function openSelectPurchaseModal() {
             document.getElementById('selectPurchaseModal').classList.add('show');
-            document.getElementById('selectAllPurchases').checked = false;
             loadAvailablePurchases('add-purchase-table-body');
         }
+        
         function closeSelectPurchaseModal() { document.getElementById('selectPurchaseModal').classList.remove('show'); }
         
         function toggleAllPurchases(source) {
@@ -1686,82 +1719,89 @@ if ($filter_acq !== '') $active_filters++;
         }
         
         function confirmPurchaseSelection() {
-            const checked = document.querySelectorAll('.purchase-cb:checked');
-            if(checked.length === 0) {
-                showToast('Please select at least one item from the purchase inventory.', 'error');
-                return;
-            }
-
+            const checkboxes = document.querySelectorAll('.purchase-cb');
             const tbody = document.getElementById('bulk-table-body');
             const today = new Date().toISOString().split('T')[0];
 
-            checked.forEach((cb) => {
+            let hasChecked = false;
+
+            checkboxes.forEach((cb) => {
                 const item = JSON.parse(decodeURIComponent(cb.getAttribute('data-item')));
-                const safeName = item.ITEM_NAME ? item.ITEM_NAME.replace(/"/g, '&quot;') : '';
+                const safeName = (item.ITEM_NAME && item.ITEM_ID) ? `${item.ITEM_NAME} ${item.ITEM_ID}` : '';
+                const existingRow = tbody.querySelector(`input.bulk-item-id[value="${item.ITEM_ID}"]`);
 
-                // Build the location options for this specific item's location
-                let locOptions = '<option value="">Select Location</option>';
-                if (USER_LOCATION == 1000) {
-                    allLocations.forEach(l => {
-                        locOptions += `<option value="${l.LOCATION_ID}" ${l.LOCATION_ID == item.LOCATION_ID ? 'selected' : ''}>${l.LOCATION_NAME}</option>`;
-                    });
-                } else {
-                    const myLoc = allLocations.find(l => l.LOCATION_ID == USER_LOCATION);
-                    if (myLoc) {
-                        locOptions += `<option value="${myLoc.LOCATION_ID}" ${myLoc.LOCATION_ID == item.LOCATION_ID ? 'selected' : ''}>${myLoc.LOCATION_NAME}</option>`;
+                if (cb.checked) {
+                    hasChecked = true;
+                    if (!existingRow) {
+                        // Build the location options for this specific item's location
+                        let locOptions = '<option value="">Select Location</option>';
+                        if (USER_LOCATION == 1000) {
+                            allLocations.forEach(l => {
+                                locOptions += `<option value="${l.LOCATION_ID}" ${l.LOCATION_ID == item.LOCATION_ID ? 'selected' : ''}>${l.LOCATION_NAME}</option>`;
+                            });
+                        } else {
+                            const myLoc = allLocations.find(l => l.LOCATION_ID == USER_LOCATION);
+                            if (myLoc) {
+                                locOptions += `<option value="${myLoc.LOCATION_ID}" ${myLoc.LOCATION_ID == item.LOCATION_ID ? 'selected' : ''}>${myLoc.LOCATION_NAME}</option>`;
+                            }
+                        }
+
+                        const tr = document.createElement('tr');
+                        tr.innerHTML = `
+                            <td data-label="Purchase Base" style="padding:10px; border-bottom:1px solid var(--border);">
+                                <strong style="color:var(--text-primary); font-size:0.9rem;">${item.ITEM_NAME}</strong><br>
+                                <small style="color:var(--text-secondary); font-family:var(--font-mono);">₱${item.UNIT_COST}</small>
+                                <input type="hidden" class="bulk-item-id" value="${item.ITEM_ID}">
+                            </td>
+                            <td data-label="Tag No" style="padding:10px; border-bottom:1px solid var(--border);"><input type="text" class="form-control existing-tag" required placeholder="Tag No" value="${safeName}" style="height:38px; min-width: 120px;"></td>
+                            <td data-label="Sex" style="padding:10px; border-bottom:1px solid var(--border);">
+                                <select class="form-control existing-sex" required style="height:38px; min-width: 100px;">
+                                    <option value="M">Male (Sire)</option>
+                                    <option value="F">Female (Dam)</option>
+                                </select>
+                            </td>
+                            <td style="padding: 10px; border-bottom: 1px solid var(--border);">
+                                <input type="text" class="form-control row-birthdate date-picker" required value="${today}" style="height: 38px; width: 140px;">
+                            </td>
+                            <td style="padding: 10px; border-bottom: 1px solid var(--border);">
+                                <input type="number" class="form-control row-cost" step="0.01" value="${item.UNIT_COST}" style="height: 38px; width: 100px;" readonly>
+                            </td>
+                            <td style="padding: 10px; border-bottom: 1px solid var(--border);">
+                                <select class="form-control row-location" required style="height: 38px; min-width: 140px;" onchange="loadRowBuildings(this)" ${USER_LOCATION != 1000 ? 'disabled' : ''}>
+                                    ${locOptions}
+                                </select>
+                            </td>
+                            <td style="padding: 10px; border-bottom: 1px solid var(--border);">
+                                <select class="form-control row-building" required style="height: 38px; min-width: 140px;" onchange="loadRowPens(this)" disabled>
+                                    <option value="">Select Building</option>
+                                </select>
+                            </td>
+                            <td style="padding: 10px; border-bottom: 1px solid var(--border);">
+                                <select class="form-control row-pen" required style="height: 38px; min-width: 140px;" disabled>
+                                    <option value="">Select Pen</option>
+                                </select>
+                            </td>
+                            <td style="text-align: center; padding:10px; border-bottom:1px solid var(--border);"><button type="button" class="action-btn delete" style="width:34px; height:34px; border:none; background:transparent;" onclick="this.closest('tr').remove(); updateBulkSummary();"><i class="fa-solid fa-trash-can"></i></button></td>
+                        `;
+                        tbody.appendChild(tr);
+
+                        // Initialize flatpickr immediately
+                        const newDateInput = tr.querySelector('.row-birthdate');
+                        flatpickr(newDateInput, {
+                            dateFormat: "Y-m-d", altInput: true, altFormat: "m/d/Y", allowInput: true,
+                            defaultDate: today
+                        });
+
+                        // Auto-load building if location exists
+                        const locSelect = tr.querySelector('.row-location');
+                        if (locSelect.value) {
+                            loadRowBuildings(locSelect);
+                        }
                     }
-                }
-
-                const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td data-label="Purchase Base" style="padding:10px; border-bottom:1px solid var(--border);">
-                        <strong style="color:var(--text-primary); font-size:0.9rem;">${item.ITEM_NAME}</strong><br>
-                        <small style="color:var(--text-secondary); font-family:var(--font-mono);">₱${item.UNIT_COST}</small>
-                        <input type="hidden" class="bulk-item-id" value="${item.ITEM_ID}">
-                    </td>
-                    <td data-label="Tag No" style="padding:10px; border-bottom:1px solid var(--border);"><input type="text" class="form-control existing-tag" required placeholder="Tag No" value="${safeName}" style="height:38px; min-width: 120px;"></td>
-                    <td data-label="Sex" style="padding:10px; border-bottom:1px solid var(--border);">
-                        <select class="form-control existing-sex" required style="height:38px; min-width: 100px;">
-                            <option value="M">Male (Sire)</option>
-                            <option value="F">Female (Dam)</option>
-                        </select>
-                    </td>
-                    <td style="padding: 10px; border-bottom: 1px solid var(--border);">
-                        <input type="text" class="form-control row-birthdate date-picker" required value="${today}" style="height: 38px; width: 140px;">
-                    </td>
-                    <td style="padding: 10px; border-bottom: 1px solid var(--border);">
-                        <input type="number" class="form-control row-cost" step="0.01" value="${item.UNIT_COST}" style="height: 38px; width: 100px;" readonly>
-                    </td>
-                    <td style="padding: 10px; border-bottom: 1px solid var(--border);">
-                        <select class="form-control row-location" required style="height: 38px; min-width: 140px;" onchange="loadRowBuildings(this)" ${USER_LOCATION != 1000 ? 'disabled' : ''}>
-                            ${locOptions}
-                        </select>
-                    </td>
-                    <td style="padding: 10px; border-bottom: 1px solid var(--border);">
-                        <select class="form-control row-building" required style="height: 38px; min-width: 140px;" onchange="loadRowPens(this)" disabled>
-                            <option value="">Select Building</option>
-                        </select>
-                    </td>
-                    <td style="padding: 10px; border-bottom: 1px solid var(--border);">
-                        <select class="form-control row-pen" required style="height: 38px; min-width: 140px;" disabled>
-                            <option value="">Select Pen</option>
-                        </select>
-                    </td>
-                    <td style="text-align: center; padding:10px; border-bottom:1px solid var(--border);"><button type="button" class="action-btn delete" style="width:34px; height:34px; border:none; background:transparent;" onclick="this.closest('tr').remove(); updateBulkSummary();"><i class="fa-solid fa-trash-can"></i></button></td>
-                `;
-                tbody.appendChild(tr);
-
-                // Initialize flatpickr immediately
-                const newDateInput = tr.querySelector('.row-birthdate');
-                flatpickr(newDateInput, {
-                    dateFormat: "Y-m-d", altInput: true, altFormat: "m/d/Y", allowInput: true,
-                    defaultDate: today
-                });
-
-                // Auto-load building if location exists
-                const locSelect = tr.querySelector('.row-location');
-                if (locSelect.value) {
-                    loadRowBuildings(locSelect);
+                } else {
+                    if (existingRow) {
+                        existingRow.closest('tr').remove();
+                    }
                 }
             });
 
@@ -2105,15 +2145,10 @@ if ($filter_acq !== '') $active_filters++;
                 el.style.display = (rowCount === 0) ? 'block' : 'none';
             }
         }
-
-        // Close modals on overlay click
-        document.getElementById('customAlertModal').addEventListener('click', function(e) { if(e.target===this) closeCustomAlert(); });
-        document.getElementById('customConfirmModal').addEventListener('click', function(e) { if(e.target===this) closeCustomConfirm(); });
-        document.getElementById('editModal').addEventListener('click', function(e) { if(e.target===this) closeEditModal(); });
-        document.getElementById('selectPurchaseModal').addEventListener('click', function(e) { if(e.target===this) closeSelectPurchaseModal(); });
-        document.getElementById('editSelectPurchaseModal').addEventListener('click', function(e) { if(e.target===this) closeEditSelectPurchaseModal(); });
-        document.getElementById('selectParentModal').addEventListener('click', function(e) { if(e.target===this) closeSelectParentModal(); });
-
-    </script>
+    
+        // Escaping helpers for values placed into HTML / inline onclick handlers
+        function fpEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+        function fpJsArg(s) { return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+</script>
 </body>
 </html>

@@ -9,7 +9,6 @@ include '../security/checkAccess.php';
 checkAccess('buyer');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
 {
@@ -18,46 +17,48 @@ if($_SESSION['user']['USER_TYPE'] < 3)
 }
 
 // --- 1. HANDLE POST REQUESTS ---
+// Buyers are the customers of the farm's books (Accounting > Customer Center shows the same list): sales and
+// mortality recoveries are recorded to them.
+require_once __DIR__ . '/../config/FarmBooks.php';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $user_id = $_SESSION['user']['USER_ID'] ?? null;
+    $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
+    $ip_address = $_SERVER['REMOTE_ADDR'] ?? '';
     try {
         if (isset($_POST['delete_id'])) {
-            $delId = $_POST['delete_id'];
-            $checkStmt = $conn->prepare("SELECT COUNT(*) FROM animal_sales WHERE CUSTOMER_NAME = (SELECT FULL_NAME FROM buyers WHERE BUYER_ID = ?)");
-            $checkStmt->execute([$delId]);
-            
-            if ($checkStmt->fetchColumn() > 0) {
-                $_SESSION['flash_error'] = "Cannot delete buyer. Transaction history exists.";
-            } else {
-                $delStmt = $conn->prepare("UPDATE buyers SET IS_ACTIVE = 0 WHERE BUYER_ID = ?");
-                $delStmt->execute([$delId]);
-                $_SESSION['flash_success'] = "Buyer removed successfully.";
-            }
-        } 
-        else {
-            $name = trim($_POST['full_name']);
-            $contact = trim($_POST['contact_no']);
-            $addr = trim($_POST['address']);
-            $id = $_POST['buyer_id'] ?? null;
-
-            if ($id) {
-                $stmt = $conn->prepare("UPDATE buyers SET FULL_NAME=?, CONTACT_NO=?, ADDRESS=? WHERE BUYER_ID=?");
-                $stmt->execute([$name, $contact, $addr, $id]);
-                $_SESSION['flash_success'] = "Buyer updated successfully.";
-            } else {
-                $stmt = $conn->prepare("INSERT INTO buyers (FULL_NAME, CONTACT_NO, ADDRESS) VALUES (?, ?, ?)");
-                $stmt->execute([$name, $contact, $addr]);
-                $_SESSION['flash_success'] = "New buyer added successfully.";
-            }
+            $delId = (int)$_POST['delete_id'];
+            $nm = $conn->prepare('SELECT name FROM customers WHERE id = ?');
+            $nm->execute([$delId]);
+            $buyerName = (string)$nm->fetchColumn();
+            $result = FarmBooks::removeName('buyer', $delId);
+            $_SESSION['flash_success'] = $result === 'deleted'
+                ? "Buyer removed successfully."
+                : "The buyer has sales or other records, so it was made inactive instead of deleted.";
+            $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, ?, 'BUYERS', ?, ?)")
+                 ->execute([$user_id, $username, $result === 'deleted' ? 'DELETE_BUYER' : 'DEACTIVATE_BUYER', "Buyer: $buyerName (ID: $delId) $result.", $ip_address]);
+        } else {
+            $id = (int)($_POST['buyer_id'] ?? 0);
+            $name = trim((string)($_POST['full_name'] ?? ''));
+            FarmBooks::saveName('buyer', [
+                'name' => $name, 'phone' => $_POST['contact_no'] ?? '', 'address' => $_POST['address'] ?? '', 'is_active' => 1,
+            ], $id ?: null);
+            $_SESSION['flash_success'] = $id ? "Buyer updated successfully." : "New buyer added successfully.";
+            $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, ?, 'BUYERS', ?, ?)")
+                 ->execute([$user_id, $username, $id ? 'UPDATE_BUYER' : 'ADD_BUYER', ($id ? "Updated buyer ID $id" : 'Added buyer') . ": $name.", $ip_address]);
         }
-    } catch (Exception $e) {
-        $_SESSION['flash_error'] = "Error: " . $e->getMessage();
+    } catch (Throwable $e) {
+        if ($e instanceof PDOException) {
+            error_log('[FarmSystem] buyers: ' . $e->getMessage());
+        }
+        $_SESSION['flash_error'] = "Error: " . ($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage());
     }
     header("Location: buyers.php");
     exit();
 }
 
 // --- 2. FETCH DATA ---
-$buyers = $conn->query("SELECT * FROM buyers WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+$buyers = $conn->query("SELECT id AS BUYER_ID, name AS FULL_NAME, COALESCE(NULLIF(mobile, ''), phone) AS CONTACT_NO, billing_address AS ADDRESS
+                          FROM customers WHERE is_active = 1 AND parent_id IS NULL ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 $success_msg = $_SESSION['flash_success'] ?? "";
 $error_msg = $_SESSION['flash_error'] ?? "";
@@ -304,7 +305,7 @@ unset($_SESSION['flash_success'], $_SESSION['flash_error']);
         </div>
     </div>
 
-    <?php if($error_msg): ?> <div class="alert alert-error"><i class="fa-solid fa-circle-exclamation me-2"></i><?= $error_msg ?></div> <?php endif; ?>
+    <?php if($error_msg): ?> <div class="alert alert-error"><i class="fa-solid fa-circle-exclamation me-2"></i><?= htmlspecialchars($error_msg) ?></div> <?php endif; ?>
     <?php if($success_msg): ?> <div class="alert alert-success"><i class="fa-solid fa-circle-check me-2"></i><?= $success_msg ?></div> <?php endif; ?>
 
     <div class="filters-wrapper">

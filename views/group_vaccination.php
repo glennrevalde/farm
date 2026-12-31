@@ -12,7 +12,6 @@ $page = "transactions";
 $event_ids = trim($_GET['event_ids'] ?? '');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php';
 
 // --- 1. AJAX HANDLER ---
@@ -25,19 +24,22 @@ if (isset($_GET['action'])) {
         // Fetch specific vaccines for refresh
         if ($action === 'get_vaccines') {
             $locId = $_GET['location_id'] ?? '';
+            if ($USER_LOCATION_ != 1000) { $locId = (int)$USER_LOCATION_; }
             if (!$locId) { echo json_encode([]); exit; }
-            $stmt = $conn->prepare("
-                SELECT SUPPLY_ID, SUPPLY_NAME, TOTAL_STOCK, UNIT_ID,
-                       (SELECT UNIT_ABBR FROM UNITS WHERE UNITS.UNIT_ID = VACCINES.UNIT_ID LIMIT 1) as UNIT_ABBR
-                FROM VACCINES 
-                WHERE LOCATION_ID = ? 
-                ORDER BY SUPPLY_NAME ASC
-            ");
-            $stmt->execute([$locId]);
-            $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            // vaccines in stock at that location (inventory of the books)
+            $results = farm_stock_shape($conn, 'vaccination', (int)$locId,
+                ['item_id' => 'SUPPLY_ID', 'name' => 'SUPPLY_NAME', 'qty' => 'TOTAL_STOCK', 'unit' => 'UNIT_ABBR', 'unit_cost' => 'UNIT_COST']);
             
             // Ensure we ALWAYS return an array, even if empty
             echo json_encode($results ?: []);
+            exit;
+        }
+
+        // Animals in a pen (manual picker → loadAnimals())
+        if ($action === 'get_animals' && isset($_GET['pen_id'])) {
+            $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND IS_ACTIVE = 1 AND CURRENT_STATUS != 'Sold' AND (? = 1000 OR LOCATION_ID = ?) ORDER BY TAG_NO");
+            $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
+            echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
 
@@ -57,7 +59,7 @@ if (isset($_GET['action'])) {
             if ($USER_LOCATION_ != 1000) { $where[] = "l.LOCATION_ID = ?"; $params[] = $USER_LOCATION_; }
             if ($loc_f)     { $where[] = "l.LOCATION_ID = ?"; $params[] = $loc_f; }
             if ($search)    {
-                $where[] = "(a.TAG_NO LIKE ? OR vr.ADMINISTERED_BY LIKE ? OR v.SUPPLY_NAME LIKE ?)";
+                $where[] = "(a.TAG_NO LIKE ? OR vr.ADMINISTERED_BY LIKE ? OR v.name LIKE ?)";
                 $params[] = "%$search%"; $params[] = "%$search%"; $params[] = "%$search%";
             }
             if ($date_from) { $where[] = "DATE(vr.VACCINATION_DATE) >= ?"; $params[] = $date_from; }
@@ -70,7 +72,7 @@ if (isset($_GET['action'])) {
                 FROM vaccination_records vr
                 JOIN animal_records a ON vr.ANIMAL_ID = a.ANIMAL_ID
                 JOIN locations l      ON a.LOCATION_ID = l.LOCATION_ID
-                LEFT JOIN VACCINES v  ON vr.ITEM_ID = v.SUPPLY_ID
+                LEFT JOIN items v ON v.id = vr.ITEM_ID
                 WHERE $where_sql
             ");
             $count_stmt->execute($params);
@@ -81,11 +83,13 @@ if (isset($_GET['action'])) {
                        DATE_FORMAT(vr.VACCINATION_DATE, '%m/%d/%Y %h:%i %p') AS FORMATTED_DATE,
                        a.TAG_NO,
                        l.LOCATION_NAME,
-                       v.SUPPLY_NAME
+                       COALESCE(v.name, 'Item no longer listed') AS SUPPLY_NAME,
+                       vr.QUANTITY AS DOSAGE_ML,
+                       (COALESCE(vr.VACCINE_COST, 0) + COALESCE(vr.VACCINATION_COST, 0)) AS TOTAL_COST
                 FROM vaccination_records vr
                 JOIN animal_records a ON vr.ANIMAL_ID = a.ANIMAL_ID
                 JOIN locations l      ON a.LOCATION_ID = l.LOCATION_ID
-                LEFT JOIN VACCINES v  ON vr.ITEM_ID = v.SUPPLY_ID
+                LEFT JOIN items v ON v.id = vr.ITEM_ID
                 WHERE $where_sql
                 ORDER BY vr.VACCINATION_DATE DESC, vr.VACCINATION_ID DESC
                 LIMIT $limit OFFSET $offset
@@ -93,6 +97,13 @@ if (isset($_GET['action'])) {
             $stmt = $conn->prepare($sql);
             $stmt->execute($params);
             $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            // Rendered with innerHTML on the page → escape the free-text fields
+            foreach ($rows as &$r) {
+                foreach (['TAG_NO', 'ADMINISTERED_BY', 'VET_NAME', 'SUPPLY_NAME', 'REMARKS', 'LOCATION_NAME'] as $k) {
+                    if (isset($r[$k])) $r[$k] = htmlspecialchars((string)$r[$k], ENT_QUOTES);
+                }
+            }
+            unset($r);
 
             echo json_encode([
                 'success' => true,
@@ -117,11 +128,11 @@ try {
     if (!isset($conn)) throw new Exception("Database connection failed.");
 
     if ($USER_LOCATION_ != 1000) {
-        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
+        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
         $stmt->execute([$USER_LOCATION_]);
         $locs = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } else {
-        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
     }
 
     $personnel = $conn->query("
@@ -129,7 +140,7 @@ try {
         FROM employees WHERE STATUS = 'Active'
         UNION
         SELECT FULL_NAME COLLATE utf8mb4_general_ci AS FULL_NAME, 'Veterinarian' AS POSITION
-        FROM VETERINARIANS WHERE IS_ACTIVE = 1
+        FROM veterinarians WHERE IS_ACTIVE = 1
         ORDER BY FULL_NAME ASC
     ")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -483,10 +494,10 @@ try {
                     </div>
 
                     <div id="context-card">
-                        <div class="ctx-row"><span>📍 Location</span> <strong id="ctx-loc">—</strong></div>
-                        <div class="ctx-row"><span>🏠 Building</span> <strong id="ctx-bldg">—</strong></div>
-                        <div class="ctx-row"><span>🐷 Pen</span>      <strong id="ctx-pen">—</strong></div>
-                        <div class="ctx-row"><span>💉 Vaccine</span>  <strong id="ctx-vax">—</strong></div>
+                        <div class="ctx-row"><span>Location</span> <strong id="ctx-loc">—</strong></div>
+                        <div class="ctx-row"><span>Building</span> <strong id="ctx-bldg">—</strong></div>
+                        <div class="ctx-row"><span>Pen</span>      <strong id="ctx-pen">—</strong></div>
+                        <div class="ctx-row"><span>Vaccine</span>  <strong id="ctx-vax">—</strong></div>
                     </div>
                 </div>
 
@@ -495,7 +506,7 @@ try {
                 <div class="form-group">
                     <div class="form-label">
                         <span>Vaccine <span style="color:var(--red);">*</span></span>
-                        <a href="purch_vaccines.php" target="_blank" class="resource-link" title="Opens in a new tab">Manage Inventory <i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+                        <?php if (farm_books_allowed()): ?><a href="<?= htmlspecialchars(farm_books_url('inv.center')) ?>" target="_blank" class="resource-link" title="Opens the Inventory Center of Accounting in a new tab">Manage Inventory <i class="fa-solid fa-arrow-up-right-from-square"></i></a><?php endif; ?>
                     </div>
                     <div class="select-wrap" id="wrap-vaccine">
                         <select id="vaccine_id" class="form-control" onchange="updateCalculations()" disabled required>

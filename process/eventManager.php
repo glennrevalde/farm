@@ -1,8 +1,12 @@
 <?php
 // process/eventManager.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+// No endpoint-wide guard: the navbar calls auto_sync_status / the GET lookups for every user.
+// The state-changing actions below check permissions individually.
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // ─────────────────────────────────────────────
 // HELPER: Audit Log
@@ -31,17 +35,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $loc_id = $_GET['loc_id'] ?? 0;
 
         try {
-            if ($type === 'Medication') {
-                $stmt = $conn->prepare("SELECT SUPPLY_ID as id, SUPPLY_NAME as name, TOTAL_STOCK as qty FROM medicines WHERE LOCATION_ID = ? ORDER BY SUPPLY_NAME");
-            } elseif ($type === 'Vitamins') {
-                $stmt = $conn->prepare("SELECT SUPPLY_ID as id, SUPPLY_NAME as name, TOTAL_STOCK as qty FROM vitamins_supplements WHERE LOCATION_ID = ? ORDER BY SUPPLY_NAME");
-            } elseif ($type === 'Vaccination') {
-                $stmt = $conn->prepare("SELECT SUPPLY_ID as id, SUPPLY_NAME as name, TOTAL_STOCK as qty FROM vaccines WHERE LOCATION_ID = ? ORDER BY SUPPLY_NAME");
-            } else {
+            // items of the inventory of the books stocked at that location (with what is on hand there)
+            $use = ['Medication' => 'medication', 'Vitamins' => 'vitamins', 'Vaccination' => 'vaccination'][$type] ?? null;
+            if (!$use || !(int)$loc_id) {
                 echo json_encode([]); exit;
             }
-            $stmt->execute([$loc_id]);
-            echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+            $list = [];
+            foreach (farm_stock_rows($conn, $use, (int)$loc_id, 'stocked') as $r) {
+                $list[] = ['id' => $r['item_id'], 'name' => $r['name'], 'qty' => $r['qty']];
+            }
+            echo json_encode($list);
         } catch (Exception $e) { echo json_encode([]); }
         exit;
     }
@@ -84,7 +87,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         }
 
         try {
-            $idArray      = array_filter(array_map('intval', explode(',', $ids)));
+            $idArray      = array_values(array_filter(array_map('intval', explode(',', $ids))));
             if (empty($idArray)) {
                 echo json_encode(['success' => false, 'message' => 'Invalid IDs']);
                 exit;
@@ -107,9 +110,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     b.LOCATION_ID,
                     l.LOCATION_NAME,
                     CASE 
-                        WHEN e.EVENT_TYPE = 'Medication'  THEN m.SUPPLY_NAME
-                        WHEN e.EVENT_TYPE = 'Vitamins'    THEN vs.SUPPLY_NAME
-                        WHEN e.EVENT_TYPE = 'Vaccination' THEN v.SUPPLY_NAME
+                        WHEN e.EVENT_TYPE = 'Medication'  THEN m.name
+                        WHEN e.EVENT_TYPE = 'Vitamins'    THEN vs.name
+                        WHEN e.EVENT_TYPE = 'Vaccination' THEN v.name
                         ELSE NULL
                     END AS ITEM_NAME
                 FROM event_schedules e
@@ -117,9 +120,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                 JOIN pens                 p  ON a.PEN_ID      = p.PEN_ID
                 JOIN buildings            b  ON p.BUILDING_ID = b.BUILDING_ID
                 JOIN locations            l  ON b.LOCATION_ID = l.LOCATION_ID
-                LEFT JOIN medicines          m  ON e.ITEM_ID = m.SUPPLY_ID  AND e.EVENT_TYPE = 'Medication'
-                LEFT JOIN vitamins_supplements vs ON e.ITEM_ID = vs.SUPPLY_ID AND e.EVENT_TYPE = 'Vitamins'
-                LEFT JOIN vaccines           v  ON e.ITEM_ID = v.SUPPLY_ID  AND e.EVENT_TYPE = 'Vaccination'
+                LEFT JOIN items m ON m.id = e.ITEM_ID  AND e.EVENT_TYPE = 'Medication'
+                LEFT JOIN items vs ON vs.id = e.ITEM_ID AND e.EVENT_TYPE = 'Vitamins'
+                LEFT JOIN items v ON v.id = e.ITEM_ID  AND e.EVENT_TYPE = 'Vaccination'
                 WHERE e.EVENT_ID IN ($placeholders)
                 ORDER BY a.TAG_NO ASC
             ";
@@ -144,6 +147,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     // ── 5. Batch-save new event schedule ──────────────────────────────────
     if ($action === 'save_batch_event') {
+        requireAccess(['event_scheduler']);
         try {
             $conn->beginTransaction();
 
@@ -182,6 +186,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     // ── 6. Secure bulk status update ──────────────────────────────────────
     if ($action === 'bulk_update_status') {
+        requireAccess(['event_scheduler']);
         try {
             $ids_to_update = $_POST['ids']    ?? '';
             $new_status    = $_POST['status'] ?? 'Pending';
@@ -263,6 +268,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     // ── 7. Bulk archive (soft-delete) ─────────────────────────────────────
     if ($action === 'bulk_delete') {
+        requireAccess(['event_scheduler']);
         try {
             $ids_to_delete = $_POST['ids_to_delete'] ?? '';
             $conn->beginTransaction();
@@ -274,6 +280,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $sql  = "UPDATE event_schedules SET IS_ACTIVE = 0, STATUS = 'Archived' WHERE EVENT_ID IN ($placeholders) AND STATUS != 'Done'";
                 $stmt = $conn->prepare($sql);
                 $stmt->execute($ids);
+                $count = $stmt->rowCount();
+            } elseif (!empty($_POST['del_start_date']) && !empty($_POST['del_end_date'])) {
+                // "Archive by Criteria" (events_scheduler.php archive modal): same filters as the
+                // scheduler list — START_DATE range, then building, else location.
+                $sql    = "UPDATE event_schedules e
+                           JOIN animal_records a ON e.ANIMAL_ID = a.ANIMAL_ID
+                           LEFT JOIN buildings b ON a.BUILDING_ID = b.BUILDING_ID
+                           SET e.IS_ACTIVE = 0, e.STATUS = 'Archived'
+                           WHERE e.IS_ACTIVE = 1 AND e.STATUS != 'Done'
+                             AND e.START_DATE BETWEEN ? AND ?";
+                $params = [$_POST['del_start_date'] . ' 00:00:00', $_POST['del_end_date'] . ' 23:59:59'];
+                if (!empty($_POST['del_bldg_id'])) {
+                    $sql     .= " AND a.BUILDING_ID = ?";
+                    $params[] = (int)$_POST['del_bldg_id'];
+                } elseif (!empty($_POST['del_loc_id'])) {
+                    $sql     .= " AND b.LOCATION_ID = ?";
+                    $params[] = (int)$_POST['del_loc_id'];
+                }
+                $stmt = $conn->prepare($sql);
+                $stmt->execute($params);
                 $count = $stmt->rowCount();
             }
 
@@ -295,6 +321,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // ── 8. Auto-sync pending → done via transaction join ──────────────────
     if ($action === 'auto_sync_status') {
         try {
+            // Runs on every page load (navbar): skip the locking UPDATE ... JOINs when nothing is pending.
+            if (!$conn->query("SELECT 1 FROM event_schedules WHERE STATUS = 'Pending' LIMIT 1")->fetchColumn()) {
+                echo json_encode(['success' => true, 'updated' => 0]);
+                exit;
+            }
+
             $conn->beginTransaction();
             $updated_count = 0;
 
@@ -319,8 +351,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    // ── 9. ★ NEW: Mark specific event IDs as Done (called by batch processors) ──
+    // ── 9.  NEW: Mark specific event IDs as Done (called by batch processors) ──
     if ($action === 'mark_events_done') {
+        requireAccess(['event_scheduler', 'group_medication', 'group_vitamins', 'group_vaccination', 'group_checkup']);
         try {
             $event_ids = $_POST['event_ids'] ?? '';
             if (empty($event_ids)) {
@@ -328,11 +361,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
-            $ids          = array_filter(array_map('intval', explode(',', $event_ids)));
+            $ids          = array_values(array_filter(array_map('intval', explode(',', $event_ids))));
+            if (empty($ids)) {
+                echo json_encode(['success' => false, 'message' => 'Invalid event IDs.']);
+                exit;
+            }
             $placeholders = implode(',', array_fill(0, count($ids), '?'));
 
             $conn->beginTransaction();
-            $params = array_merge(['Done'], $ids);
+            $params = $ids; // STATUS is a literal in the query: bind only the IDs
             $stmt   = $conn->prepare("UPDATE event_schedules SET STATUS = 'Done', COMPLETED_AT = NOW() WHERE EVENT_ID IN ($placeholders) AND STATUS = 'Pending'");
             $stmt->execute($params);
             $updated = $stmt->rowCount();

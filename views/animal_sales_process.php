@@ -12,7 +12,6 @@ include '../security/checkAccess.php';
 checkAccess('sell_animals');
 $page = "transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // =========================================================
 // 1. AJAX HANDLER (Unchanged)
@@ -78,58 +77,75 @@ if (isset($_GET['action'])) {
 // 2. PROCESS SALE
 // =========================================================
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['confirm_sale'])) {
+    // One animal to one buyer. In the books: a sales receipt (paid now) or an invoice (on account) and the animal's
+    // book value out of Livestock into Cost of Livestock Sold (FarmBooks::sellAnimals).
+    require_once __DIR__ . '/../config/FarmBooks.php';
+    $post = null;
     try {
-        $conn->beginTransaction();
-
-        $animal_id = $_POST['animal_id'];
-        $buyer_name = $_POST['customer_name']; 
-        
-        // Costs
-        $net_worth = $_POST['cost_acquisition'] + $_POST['cost_feed'] + $_POST['cost_medication'] + 
-                     $_POST['cost_vaccination'] + $_POST['cost_checkup'] + $_POST['cost_vitamins'] + 
-                     $_POST['cost_overhead'];
-        
-        $final_price = floatval($_POST['final_sale_price']);
-        $weight = floatval($_POST['weight_at_sale']);
+        $animal_id = (int)($_POST['animal_id'] ?? 0);
+        $buyer_name = trim((string)($_POST['customer_name'] ?? ''));
+        if (!$animal_id || $buyer_name === '') {
+            throw new Exception('Choose the animal and the buyer.');
+        }
+        $num = fn($k) => floatval($_POST[$k] ?? 0);
+        $net_worth = $num('cost_acquisition') + $num('cost_feed') + $num('cost_medication') + $num('cost_vaccination')
+                   + $num('cost_checkup') + $num('cost_vitamins') + $num('cost_overhead');
+        $final_price = $num('final_sale_price');
+        $weight = $num('weight_at_sale');
         $profit = $final_price - $net_worth;
         $price_per_kg = ($weight > 0) ? ($final_price / $weight) : 0;
-        $current_user = $_SESSION['user_id'] ?? 0; 
+        $current_user = $_SESSION['user']['USER_ID'] ?? 0;
+        $sale_date = date('Y-m-d H:i:s');
+        $batch_id = uniqid('SALE-');
 
-        // Insert Sale Record
-        $sql = "INSERT INTO animal_sales 
-            (animal_id, customer_name, weight_at_sale, price_per_kg, final_sale_price, 
-             cost_acquisition, cost_feed_total, cost_medication_total, cost_vaccination_total, 
-             cost_checkup_total, cost_vitamins_total, cost_overhead, total_net_worth, gross_profit, notes, created_by) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-        
-        $stmt = $conn->prepare($sql);
-        $stmt->execute([
-            $animal_id, $buyer_name, $weight, $price_per_kg, $final_price,
-            $_POST['cost_acquisition'], $_POST['cost_feed'], $_POST['cost_medication'],
-            $_POST['cost_vaccination'], $_POST['cost_checkup'], $_POST['cost_vitamins'],
-            $_POST['cost_overhead'], $net_worth, $profit, $_POST['notes'], 
-            $current_user
+        $conn->beginTransaction();
+        $lock = $conn->prepare("SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = ? AND IS_ACTIVE = 1 AND CURRENT_STATUS != 'Sold' FOR UPDATE");
+        $lock->execute([$animal_id]);
+        $tag = $lock->fetchColumn();
+        if ($tag === false) {
+            throw new Exception('The animal is no longer active or was already sold. Reload the page.');
+        }
+
+        $customer_id = FarmBooks::nameId('buyer', $buyer_name);
+        $post = FarmBooks::sellAnimals($conn, [$animal_id => ['tag' => $tag, 'price' => $final_price, 'weight' => $weight]], [
+            'customer_id' => $customer_id, 'date' => $sale_date, 'ref' => $batch_id,
+            'mode' => ($_POST['payment_mode'] ?? 'receipt') === 'invoice' ? 'invoice' : 'receipt',
+            'deposit_account_id' => (int)($_POST['deposit_account_id'] ?? 0), 'memo' => "Sale of Tag $tag to $buyer_name",
         ]);
-        
-        $sale_id = $conn->lastInsertId(); 
 
-        // Archive Animal
-        $updateStmt = $conn->prepare("UPDATE animal_records SET CURRENT_STATUS = 'Sold', IS_ACTIVE = 0, CURRENT_ACTUAL_WEIGHT = ? WHERE ANIMAL_ID = ?");
-        $updateStmt->execute([$weight, $animal_id]);
+        $stmt = $conn->prepare("INSERT INTO animal_sales
+            (animal_id, sale_date, customer_name, weight_at_sale, price_per_kg, final_sale_price,
+             cost_acquisition, cost_feed_total, cost_medication_total, cost_vaccination_total,
+             cost_checkup_total, cost_vitamins_total, cost_overhead, total_net_worth, gross_profit, notes, created_by, batch_id,
+             customer_id, acct_txn_id, cost_txn_id, book_value)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$animal_id, $sale_date, $buyer_name, $weight, $price_per_kg, $final_price,
+            $num('cost_acquisition'), $num('cost_feed'), $num('cost_medication'), $num('cost_vaccination'), $num('cost_checkup'),
+            $num('cost_vitamins'), $num('cost_overhead'), $net_worth, $profit, $_POST['notes'] ?? '', $current_user, $batch_id,
+            $customer_id, $post['sale_txn_id'], $post['cost_txn_id'], $post['book_values'][$animal_id] ?? 0]);
+        $sale_id = $conn->lastInsertId();
+
+        $conn->prepare("UPDATE animal_records SET CURRENT_STATUS = 'Sold', IS_ACTIVE = 0, CURRENT_ACTUAL_WEIGHT = ? WHERE ANIMAL_ID = ?")
+             ->execute([$weight, $animal_id]);
+        FarmBooks::addBookEntries($conn, $post['entries']);
+        $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, 'SINGLE_SALE', 'ANIMAL_SALES', ?, ?)")
+             ->execute([$current_user, $_SESSION['user']['FULL_NAME'] ?? 'System',
+                        "Sold Animal $tag to '$buyer_name'. Price: " . number_format($final_price, 2) . ". Profit: " . number_format($profit, 2)
+                        . ($post['sale_txn_no'] ? ". Books: {$post['sale_txn_no']}" : ''), $_SERVER['REMOTE_ADDR'] ?? 'Unknown']);
 
         $conn->commit();
-        
-        // --- FIX: Store ID in session and redirect to avoid browser blocking ---
         $_SESSION['flash_message'] = "Sale Confirmed! Profit: ₱" . number_format($profit, 2);
-        $_SESSION['last_sale_id'] = $sale_id; 
-        
-        header("Location: " . $_SERVER['PHP_SELF']); 
+        $_SESSION['last_sale_id'] = $sale_id;
+        header("Location: " . $_SERVER['PHP_SELF']);
         exit();
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         if ($conn->inTransaction()) $conn->rollBack();
-        $_SESSION['flash_error'] = "Error: " . $e->getMessage();
-        header("Location: " . $_SERVER['PHP_SELF']); 
+        if ($post) {
+            FarmBooks::undoQuietly([$post['sale_txn_id'], $post['cost_txn_id']], $e->getMessage());
+        }
+        $_SESSION['flash_error'] = "Error: " . htmlspecialchars($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage());
+        header("Location: " . $_SERVER['PHP_SELF']);
         exit();
     }
 }
@@ -145,7 +161,7 @@ if (isset($_SESSION['flash_message'])) {
     // Check if we have a sale ID to print
     if(isset($_SESSION['last_sale_id'])) {
         $popup_sale_id = $_SESSION['last_sale_id'];
-        $btn_html = " <a href='print_sales_receipt.php?sale_id=$popup_sale_id' target='_blank' class='btn-print-alert'>🖨️ Print Receipt</a>";
+        $btn_html = " <a href='print_sales_receipt.php?sale_id=$popup_sale_id' target='_blank' class='btn-print-alert'>Print Receipt</a>";
         unset($_SESSION['last_sale_id']);
     }
 
@@ -159,7 +175,9 @@ if (isset($_SESSION['flash_error'])) {
 }
 
 // Fetch Buyers for Dropdown
-$buyers = $conn->query("SELECT FULL_NAME FROM buyers WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+require_once __DIR__ . '/../config/FarmBooks.php';
+$buyers = farm_buyers($conn);                 // customers of the books
+$cash_accounts = farm_cash_accounts($conn);   // where a paid sale is received
 
 $recentStmt = $conn->query("SELECT s.*, a.TAG_NO FROM animal_sales s JOIN animal_records a ON s.animal_id = a.ANIMAL_ID ORDER BY s.sale_date DESC LIMIT 5");
 $recent_sales = $recentStmt->fetchAll(PDO::FETCH_ASSOC);
@@ -240,6 +258,7 @@ $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fet
         @keyframes slideUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
         @media (max-width: 900px) { .main-grid { grid-template-columns: 1fr; } }
     </style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
 </head>
 <body>
 
@@ -251,7 +270,7 @@ $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fet
     </a>
 
     <header class="page-header">
-        <h1 class="page-title">💰 Animal Sales Processing</h1>
+        <h1 class="page-title">Animal Sales Processing</h1>
         <p style="color: #64748b;">Point of Sale Terminal</p>
     </header>
 
@@ -260,7 +279,7 @@ $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fet
     <div class="main-grid">
         
         <div class="glass-card">
-            <h3 style="color: #fbbf24; margin-bottom: 1.5rem; display: flex; align-items: center; gap: 8px;">🔍 Find Animal</h3>
+            <h3 style="color: #fbbf24; margin-bottom: 1.5rem; display: flex; align-items: center; gap: 8px;">Find Animal</h3>
             <div class="form-group"><label>1. Location</label><select id="location_id" class="form-select" onchange="loadBuildings()"><option value="">-- Select Location --</option><?php foreach ($locations as $loc): ?><option value="<?= $loc['LOCATION_ID'] ?>"><?= htmlspecialchars($loc['LOCATION_NAME']) ?></option><?php endforeach; ?></select></div>
             <div class="form-group"><label>2. Building</label><select id="building_id" class="form-select" onchange="loadPens()" disabled><option value="">-- Select Building --</option></select></div>
             <div class="form-group"><label>3. Pen</label><select id="pen_id" class="form-select" onchange="loadAnimals()" disabled><option value="">-- Select Pen --</option></select></div>
@@ -279,7 +298,7 @@ $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fet
                 <div class="glass-card">
                     <h3 style="color: #94a3b8; font-size: 0.9rem; text-transform: uppercase; margin-bottom: 1rem;">Recent Transactions</h3>
                     <?php if(empty($recent_sales)): ?> <p style="color: #64748b; text-align: center; padding: 2rem;">No recent sales found.</p> <?php else: ?>
-                        <table class="recent-table"><thead><tr><th>Tag</th><th>Buyer</th><th>Date</th><th style="text-align: right;">Amount</th><th>PDF</th></tr></thead><tbody><?php foreach($recent_sales as $sale): ?><tr><td style="color: #fbbf24; font-weight: bold;"><?= $sale['TAG_NO'] ?></td><td><?= htmlspecialchars($sale['customer_name']) ?></td><td><?= date('M d, H:i', strtotime($sale['sale_date'])) ?></td><td style="text-align: right; font-family: monospace;">₱<?= number_format($sale['final_sale_price'], 2) ?></td><td style="text-align:right;"><a href="print_sales_receipt.php?sale_id=<?= $sale['sale_id'] ?>" target="_blank" style="color:#60a5fa; text-decoration:none;">🖨️</a></td></tr><?php endforeach; ?></tbody></table>
+                        <table class="recent-table"><thead><tr><th>Tag</th><th>Buyer</th><th>Date</th><th style="text-align: right;">Amount</th><th>PDF</th></tr></thead><tbody><?php foreach($recent_sales as $sale): ?><tr><td style="color: #fbbf24; font-weight: bold;"><?= $sale['TAG_NO'] ?></td><td><?= htmlspecialchars($sale['customer_name']) ?></td><td><?= date('M d, H:i', strtotime($sale['sale_date'])) ?></td><td style="text-align: right; font-family: monospace;">₱<?= number_format($sale['final_sale_price'], 2) ?></td><td style="text-align:right;"><a href="print_sales_receipt.php?sale_id=<?= $sale['sale_id'] ?>" target="_blank" style="color:#60a5fa; text-decoration:none;"><i class="fa-solid fa-print" aria-hidden="true"></i></a></td></tr><?php endforeach; ?></tbody></table>
                     <?php endif; ?>
                 </div>
             </div>
@@ -305,6 +324,25 @@ $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fet
                             <a href="buyers.php" target="_blank" class="btn-search" style="text-decoration:none; display:flex; align-items:center; justify-content:center; width:40px; height:auto; padding:0; background:rgba(59, 130, 246, 0.2); color:#60a5fa;" title="Manage Buyers">
                                 <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
                             </a>
+                        </div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                        <div class="form-group">
+                            <label>Payment</label>
+                            <select name="payment_mode" class="form-select" onchange="document.getElementById('deposit_wrap').style.display = this.value === 'invoice' ? 'none' : ''">
+                                <option value="receipt">Paid now (Sales Receipt)</option>
+                                <option value="invoice">On account (Invoice, collect later)</option>
+                            </select>
+                        </div>
+                        <div class="form-group" id="deposit_wrap">
+                            <label>Received in</label>
+                            <select name="deposit_account_id" class="form-select">
+                                <option value="">Undeposited Funds</option>
+                                <?php foreach ($cash_accounts as $ca): ?>
+                                    <option value="<?= (int)$ca['id'] ?>"><?= htmlspecialchars($ca['code'] . ' ' . $ca['name']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
                     </div>
 

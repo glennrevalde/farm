@@ -8,7 +8,8 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('vaccine_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+include '../functions/getUsersLocation.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 $supply_id = $_GET['id'] ?? 0;
 
@@ -23,82 +24,16 @@ if(isset($_GET['curr_page']) && $_GET['curr_page'] === 'vac_rep') {
 try {
     if (!$supply_id) throw new Exception("No Vaccine ID provided.");
 
-    // 1. Get Vaccine Details
-    $stmt = $conn->prepare("
-        SELECT v.*, u.UNIT_NAME, u.UNIT_ABBR 
-        FROM vaccines v 
-        LEFT JOIN units u ON v.UNIT_ID = u.UNIT_ID 
-        WHERE v.SUPPLY_ID = ?
-    ");
-    $stmt->execute([$supply_id]);
-    $vaccine = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$vaccine) throw new Exception("Vaccine not found.");
-    $unit_label = $vaccine['UNIT_ABBR'] ?? 'units';
-
-    // 2. Build Combined Ledger
-    $ledger = [];
-
-    // --- A. Fetch Usages (from vaccination_records) ---
-    try {
-        $u_stmt = $conn->prepare("
-            SELECT 
-                vr.VACCINATION_DATE AS raw_date,
-                DATE_FORMAT(vr.VACCINATION_DATE, '%m/%d/%Y %h:%i %p') AS txn_date_fmt,
-                'Vaccination' AS txn_type,
-                'Deduct' AS effect,
-                vr.QUANTITY AS qty,
-                CONCAT('Administered to Tag: ', COALESCE(ar.TAG_NO, 'Unknown')) AS remarks
-            FROM vaccination_records vr
-            LEFT JOIN animal_records ar ON vr.ANIMAL_ID = ar.ANIMAL_ID
-            WHERE vr.ITEM_ID = ?
-        ");
-        $u_stmt->execute([$supply_id]);
-        $usages = $u_stmt->fetchAll(PDO::FETCH_ASSOC);
-        $ledger = array_merge($ledger, $usages);
-    } catch (Exception $e) {
-        // Fallback or ignore if table schema differs
+    // 1. The item and 2. its stock ledger, from the inventory of the books
+    $ledger_location = isset($_GET['location_id']) && (int)$_GET['location_id'] > 0 ? (int)$_GET['location_id'] : null;
+    if ($USER_LOCATION_ != 1000) {
+        $ledger_location = (int)$USER_LOCATION_;   // a user of one location sees that location's stock only
     }
-
-    // --- B. Fetch Adjustments (from inventory_adjustments) ---
-    try {
-        $a_stmt = $conn->prepare("
-            SELECT 
-                TRANSACTION_DATE AS raw_date,
-                DATE_FORMAT(TRANSACTION_DATE, '%m/%d/%Y %h:%i %p') AS txn_date_fmt,
-                CONCAT('Adjustment (', INPUT_MODE, ')') AS txn_type,
-                ADJUSTMENT_TYPE AS effect, 
-                QUANTITY AS qty,
-                CONCAT(REASON, IF(REMARKS != '', CONCAT(' - ', REMARKS), '')) AS remarks
-            FROM inventory_adjustments
-            WHERE CATEGORY = 'vaccine' AND REF_ID = ?
-        ");
-        $a_stmt->execute([$supply_id]);
-        $adjustments = $a_stmt->fetchAll(PDO::FETCH_ASSOC);
-        $ledger = array_merge($ledger, $adjustments);
-    } catch (Exception $e) { }
-
-    // --- C. Fetch Confirmed Purchases (Additions) ---
-    try {
-        $p_stmt = $conn->prepare("
-            SELECT 
-                CREATED_AT AS raw_date,
-                DATE_FORMAT(DATE_OF_PURCHASE, '%m/%d/%Y') AS txn_date_fmt,
-                'Purchase' AS txn_type,
-                'Add' AS effect,
-                (QUANTITY * COALESCE(ITEM_NET_WEIGHT, 1)) AS qty,
-                CONCAT(
-                    'Supplier: ', COALESCE(SUPPLIER, 'N/A'), 
-                    ' | Ref: ', COALESCE(REFERENCE_NO, 'N/A'),
-                    IF(EXPIRATION_DATE IS NOT NULL AND EXPIRATION_DATE != '0000-00-00', CONCAT(' | Exp: ', DATE_FORMAT(EXPIRATION_DATE, '%m/%d/%Y')), '')
-                ) AS remarks
-            FROM items
-            WHERE ITEM_NAME = ? AND STATUS = 1
-        ");
-        $p_stmt->execute([$vaccine['SUPPLY_NAME']]);
-        $purchases = $p_stmt->fetchAll(PDO::FETCH_ASSOC);
-        $ledger = array_merge($ledger, $purchases);
-    } catch (Exception $e) { }
+    $item_ledger = farm_item_ledger($conn, 'vaccination', (int)$supply_id, $ledger_location, 'Vaccination');
+    if (!$item_ledger) throw new Exception("Vaccine not found.");
+    $vaccine = $item_ledger['item'];
+    $unit_label = $vaccine['UNIT_ABBR'] ?? 'units';
+    $ledger = $item_ledger['rows'];
 
     // 3. Sort Ledger by Date (Newest First)
     usort($ledger, function($a, $b) {

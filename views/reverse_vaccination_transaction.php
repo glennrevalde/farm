@@ -5,9 +5,10 @@ ini_set('display_errors', 0);
 $page = "transactions"; 
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 include '../security/checkAccess.php';
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $batches = [];
 $message = "";
@@ -18,17 +19,18 @@ try {
     // FETCH ALL BATCHES for the dropdown
     // We group by VACCINATION_DATE to identify batches
     $sql = "SELECT 
-                v.VACCINATION_DATE,
+                COALESCE(v.BATCH_ID, CONCAT('date:', v.VACCINATION_DATE)) AS BATCH_KEY,
+                MIN(v.VACCINATION_DATE) AS VACCINATION_DATE,
                 MAX(v.ADMINISTERED_BY) as ADMINISTERED_BY,
                 MAX(v.VET_NAME) as VET_NAME,
                 COUNT(v.VACCINATION_ID) as record_count,
-                GROUP_CONCAT(DISTINCT vac.SUPPLY_NAME SEPARATOR ', ') as items_used,
+                GROUP_CONCAT(DISTINCT vac.name SEPARATOR ', ') as items_used,
                 SUM(v.QUANTITY) as total_qty,
                 SUM(v.VACCINE_COST + v.VACCINATION_COST) as total_cost
             FROM vaccination_records v
-            LEFT JOIN vaccines vac ON v.ITEM_ID = vac.SUPPLY_ID
-            GROUP BY v.VACCINATION_DATE
-            ORDER BY v.VACCINATION_DATE DESC 
+            LEFT JOIN items vac ON vac.id = v.ITEM_ID
+            GROUP BY BATCH_KEY
+            ORDER BY VACCINATION_DATE DESC, BATCH_KEY DESC 
             LIMIT 100"; 
 
     $stmt = $conn->prepare($sql);
@@ -228,8 +230,8 @@ try {
                     <select id="batchSelect" class="form-select" onchange="handleBatchSelection()">
                         <option value="">-- Choose a Batch to Reverse --</option>
                         <?php foreach($batches as $b): ?>
-                            <option value="<?= htmlspecialchars($b['VACCINATION_DATE']) ?>">
-                                <?= date('M d, Y - h:i A', strtotime($b['VACCINATION_DATE'])) ?>
+                            <option value="<?= htmlspecialchars($b['BATCH_KEY']) ?>">
+                                <?= date('M d, Y - h:i A', strtotime($b['VACCINATION_DATE'])) ?>, <?= (int)$b['record_count'] ?> record<?= (int)$b['record_count'] === 1 ? '' : 's' ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
@@ -302,7 +304,7 @@ try {
         }
 
         // Find data in JS array
-        const batch = batchData.find(b => String(b.VACCINATION_DATE) === String(selectedDate));
+        const batch = batchData.find(b => String(b.BATCH_KEY) === String(selectedDate));
 
         if (batch) {
             // Format Date
@@ -334,7 +336,7 @@ try {
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Processing...';
 
         const fd = new FormData();
-        fd.append('batch_date', selectedDate);
+        fd.append('batch_key', selectedDate);
 
         fetch('../process/reverseVaccinationTransaction.php', {
             method: 'POST',

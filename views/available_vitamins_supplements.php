@@ -9,20 +9,13 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('vitamins_supplements');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     // Fetch Vitamin Inventory Data
-    $supplies_sql = "SELECT v.SUPPLY_ID, v.SUPPLY_NAME, v.TOTAL_STOCK, v.DATE_UPDATED, u.UNIT_ABBR 
-                     FROM VITAMINS_SUPPLEMENTS v 
-                     LEFT JOIN UNITS u ON v.UNIT_ID = u.UNIT_ID 
-                     ORDER BY v.SUPPLY_NAME ASC";
-    
-    $stmt = $conn->prepare($supplies_sql);
-    $stmt->execute();
-    $supplies_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // Stock of the vitamins and supplements in the inventory of the books (all locations)
+    $supplies_data = farm_stock_report($conn, 'vitamins', ['by_location' => false]);
 
 } catch (Exception $e) {
     echo "<script>console.error('Database Error: " . addslashes($e->getMessage()) . "');</script>";
@@ -145,12 +138,14 @@ try {
                 <h1>Vitamins & Supplements</h1>
                 <p>Inventory Status and Stock Levels</p>
             </div>
-            <a href="purch_vitamins_supplements.php" class="add-btn">
+            <?php if (farm_books_allowed()): ?>
+            <a href="<?= htmlspecialchars(farm_books_url('vend.receive_items')) ?>" class="add-btn">
                 <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
                 </svg>
-                Add New Supply
+                Receive Supplies (Accounting)
             </a>
+            <?php endif; ?>
         </div>
 
         <div class="nav-tabs">

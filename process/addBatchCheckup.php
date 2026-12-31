@@ -3,8 +3,10 @@
 header('Content-Type: application/json');
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['group_checkup']);
 include '../security/checkRole.php';
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 
 $user_id    = !empty($_SESSION['user']['USER_ID'])   ? $_SESSION['user']['USER_ID']   : 1;
 $username   = $_SESSION['user']['FULL_NAME']         ?? 'System';
@@ -27,7 +29,7 @@ try {
 
     // 1. Insert checkup records + operational_cost per animal
     $stmt = $conn->prepare("
-        INSERT INTO CHECK_UPS
+        INSERT INTO check_ups
             (ANIMAL_ID, CHECKUP_DATE, VET_NAME, REMARKS, COST)
         VALUES
             (:animal_id, :date, :vet, :final_remarks, :cost)
@@ -75,7 +77,7 @@ try {
     // 2. Close out scheduled events
     $closed_count = 0;
     if (!empty($event_ids_str)) {
-        $event_ids = array_filter(array_map('intval', explode(',', $event_ids_str)));
+        $event_ids = array_values(array_filter(array_map('intval', explode(',', $event_ids_str))));
         if (!empty($event_ids)) {
             $placeholders = implode(',', array_fill(0, count($event_ids), '?'));
             $closeStmt    = $conn->prepare("

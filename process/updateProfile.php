@@ -1,9 +1,9 @@
 <?php
 // ../process/updateProfile.php
-error_reporting(E_ALL); // Turned on temporarily for debugging, change back to 0 in production
-ini_set('display_errors', 1);
+error_reporting(E_ALL);
+ini_set('display_errors', '0');
 
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 include '../config/Connection.php';
 
 // 1. Check Request Method
@@ -27,7 +27,7 @@ $fullName = trim($_POST['fullName'] ?? '');
 $contactInfo = trim($_POST['contactInfo'] ?? ''); 
 $contactInfo = empty($contactInfo) ? null : $contactInfo;
 
-if ($contactInfo !== null && !is_numeric($contactInfo)) {
+if ($contactInfo !== null && !ctype_digit($contactInfo)) {
      header("Location: ../views/profile.php?status=error&msg=" . urlencode("Contact Info must be a number."));
      exit;
 }
@@ -46,7 +46,7 @@ try {
     $conn->beginTransaction();
 
     // 5. Fetch Original Data & Lock Row
-    $original_sql = "SELECT FULL_NAME, CONTACT_INFO FROM USERS WHERE USER_ID = :user_id FOR UPDATE";
+    $original_sql = "SELECT FULL_NAME, CONTACT_INFO FROM users WHERE USER_ID = :user_id FOR UPDATE";
     $original_stmt = $conn->prepare($original_sql);
     $original_stmt->execute([':user_id' => $acting_user_id]);
     
@@ -77,7 +77,7 @@ try {
 
     // 7. Perform UPDATE
     // Note: Replaced SYSDATE with NOW()
-    $sqlUpdate = "UPDATE USERS SET FULL_NAME = :fullName, CONTACT_INFO = :contactInfo, DATE_UPDATED = NOW() WHERE USER_ID = :user_id";
+    $sqlUpdate = "UPDATE users SET FULL_NAME = :fullName, CONTACT_INFO = :contactInfo, DATE_UPDATED = NOW() WHERE USER_ID = :user_id";
     $update_stmt = $conn->prepare($sqlUpdate);
     $update_params = [
         ':fullName'    => $fullName,
@@ -96,7 +96,7 @@ try {
 
     $logDetails = "Updated own profile (ID: $acting_user_id). " . implode("; ", $logChanges) . ".";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    $log_sql = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES (:user_id, :username, 'EDIT_PROFILE', 'USERS', :details, :ip)";
     
     $log_stmt = $conn->prepare($log_sql);
@@ -115,17 +115,15 @@ try {
     $conn->commit();
     $_SESSION['user']['FULL_NAME'] = $fullName;
     $_SESSION['user']['CONTACT_INFO'] = $contactInfo;
-// GLOBAL UPDATE ===========================================================================================================
-    require_once '../config/SadminConnection.php';
-        // Update the database
-        $stmt = $conn->prepare("UPDATE users SET full_name = ?, phone_no = ? WHERE email = ?");
-        $stmt->execute([$fullName, $contactInfo, $_SESSION['user']['EMAIL']]);
-        // Update the active session variables so the UI reflects the change immediately
-        $_SESSION['full_name'] = $full_name;
-        $_SESSION['phone_no'] = $contactInfo;
-        $_SESSION['email'] = $_SESSION['user']['EMAIL'];
-   
-// END OF GLOBAL UPDATE ===========================================================================================================
+    // Keep the portal account (shared by all farms) in step with the name/phone change
+    try {
+        central_db()->prepare("UPDATE users SET full_name = ?, phone_no = ? WHERE email = ?")
+                    ->execute([$fullName, $contactInfo, $_SESSION['user']['EMAIL']]);
+        $_SESSION['full_name'] = $fullName;
+        $_SESSION['phone_no']  = $contactInfo;
+    } catch (Throwable $ce) {
+        error_log('[FarmSystem] updateProfile central sync: ' . $ce->getMessage());
+    }
     header("Location: ../views/profile.php?status=success&msg=" . urlencode("Profile updated successfully."));
     exit;
 

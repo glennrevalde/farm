@@ -5,9 +5,11 @@ ini_set('display_errors', 0);
 $page="transactions";
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['feeding']);
 
 if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+    if (session_status() === PHP_SESSION_NONE) session_start();
 }
 
 include '../functions/getUsersLocation.php'; 
@@ -23,13 +25,14 @@ if (isset($_GET['action'])) {
         $bldg_id = $_GET['bldg_id'];
         
         $sql = "SELECT p.PEN_ID, p.PEN_NAME, a.ANIMAL_ID, a.TAG_NO 
-                FROM PENS p 
-                LEFT JOIN ANIMAL_RECORDS a ON p.PEN_ID = a.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS = 'Active'
-                WHERE p.BUILDING_ID = ? 
+                FROM pens p 
+                JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID
+                LEFT JOIN animal_records a ON p.PEN_ID = a.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS = 'Active'
+                WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?)
                 ORDER BY p.PEN_NAME, a.TAG_NO";
                 
         $stmt = $conn->prepare($sql);
-        $stmt->execute([$bldg_id]);
+        $stmt->execute([(int)$bldg_id, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
         $data = [];
@@ -49,13 +52,8 @@ if (isset($_GET['action'])) {
     if ($_GET['action'] === 'get_feeds') {
         @ob_end_clean();
         header('Content-Type: application/json');
-        if ($USER_LOCATION_ != 1000) {
-            $stmt = $conn->prepare("SELECT FEED_ID, FEED_NAME, TOTAL_WEIGHT_KG, LOCATION_ID FROM FEEDS WHERE LOCATION_ID = ? ORDER BY FEED_NAME ASC");
-            $stmt->execute([$USER_LOCATION_]);
-            echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
-        } else {
-            echo json_encode($conn->query("SELECT FEED_ID, FEED_NAME, TOTAL_WEIGHT_KG, LOCATION_ID FROM FEEDS ORDER BY FEED_NAME ASC")->fetchAll(PDO::FETCH_ASSOC));
-        }
+        require_once '../config/FarmBooks.php';
+        echo json_encode(farm_stock_shape($conn, 'feed', $USER_LOCATION_, ['item_id' => 'FEED_ID', 'name' => 'FEED_NAME', 'qty' => 'TOTAL_WEIGHT_KG', 'location_id' => 'LOCATION_ID', 'unit' => 'UNIT']));
         exit;
     }
 }
@@ -64,7 +62,6 @@ if (isset($_GET['action'])) {
 include '../security/checkAccess.php';
 checkAccess('feeding');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
@@ -79,12 +76,12 @@ try {
             ft.REMARKS,
             a.TAG_NO,
             p.PEN_NAME,
-            f.FEED_NAME
-        FROM FEED_TRANSACTIONS ft
-        LEFT JOIN ANIMAL_RECORDS a ON ft.ANIMAL_ID = a.ANIMAL_ID
-        LEFT JOIN PENS p ON a.PEN_ID = p.PEN_ID
-        LEFT JOIN BUILDINGS b ON p.BUILDING_ID = b.BUILDING_ID
-        LEFT JOIN FEEDS f ON ft.FEED_ID = f.FEED_ID
+            COALESCE(f.name, 'Item no longer listed') AS FEED_NAME
+        FROM feed_transactions ft
+        LEFT JOIN animal_records a ON ft.ANIMAL_ID = a.ANIMAL_ID
+        LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID
+        LEFT JOIN buildings b ON p.BUILDING_ID = b.BUILDING_ID
+        LEFT JOIN items f ON f.id = ft.FEED_ID
     ";
     
     if ($USER_LOCATION_ != 1000) {
@@ -103,21 +100,16 @@ try {
 
     // 2. Locations 
     if ($USER_LOCATION_ != 1000) {
-        $loc_stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
+        $loc_stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
         $loc_stmt->execute([$USER_LOCATION_]);
         $locations = $loc_stmt->fetchAll(PDO::FETCH_ASSOC);
     } else {
-        $locations = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $locations = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
     }
     
-    // 3. Feeds 
-    if ($USER_LOCATION_ != 1000) {
-        $feeds_stmt = $conn->prepare("SELECT FEED_ID, FEED_NAME, TOTAL_WEIGHT_KG, LOCATION_ID FROM FEEDS WHERE LOCATION_ID = ? ORDER BY FEED_NAME ASC");
-        $feeds_stmt->execute([$USER_LOCATION_]);
-        $feeds = $feeds_stmt->fetchAll(PDO::FETCH_ASSOC);
-    } else {
-        $feeds = $conn->query("SELECT FEED_ID, FEED_NAME, TOTAL_WEIGHT_KG, LOCATION_ID FROM FEEDS ORDER BY FEED_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
-    }
+    // 3. Feeds in stock at each location (accounting inventory, category Feeds & Feeding Supplies)
+    require_once '../config/FarmBooks.php';
+    $feeds = farm_stock_shape($conn, 'feed', $USER_LOCATION_, ['item_id' => 'FEED_ID', 'name' => 'FEED_NAME', 'qty' => 'TOTAL_WEIGHT_KG', 'location_id' => 'LOCATION_ID', 'unit' => 'UNIT']);
 
 } catch (Exception $e) {
     echo "<script>console.error('Database Error: " . addslashes($e->getMessage()) . "');</script>";
@@ -709,7 +701,7 @@ try {
                             <?php foreach($transactions_data as $row): ?>
                             <tr>
                                 <td data-label="Date & Time" class="date-val"><?php echo $row['FORMATTED_DATE']; ?></td>
-                                <td data-label="Target Pen"><span class="pen-badge"><i class="fa-solid fa-border-all"></i> <?php echo htmlspecialchars($row['PEN_NAME']); ?></span></td>
+                                <td data-label="Target Pen"><span class="pen-badge"><i class="fa-solid fa-border-all"></i> <?php echo htmlspecialchars($row['PEN_NAME'] ?? 'No pen'); ?></span></td>
                                 <td data-label="Animal Tag">
                                     <?php if($row['TAG_NO']): ?>
                                         <span class="tag-badge"><i class="fa-solid fa-tag"></i> <?php echo htmlspecialchars($row['TAG_NO']); ?></span>
@@ -804,7 +796,7 @@ try {
                             <div style="display:flex; justify-content:space-between; align-items:flex-end;">
                                 <label class="form-label" style="margin:0;">Select Feeds &amp; Quantities</label>
                                 <div style="display:flex; gap:10px;">
-                                    <a href="purch_feeds_feeding.php" target="_blank" class="resource-link">Manage Stock <i class="fa-solid fa-arrow-up-right-from-square" style="font-size:0.7rem;"></i></a>
+                                    <?php if (farm_books_allowed()): ?><a href="<?= htmlspecialchars(farm_books_url('inv.center')) ?>" target="_blank" class="resource-link">Manage Stock <i class="fa-solid fa-arrow-up-right-from-square" style="font-size:0.7rem;"></i></a><?php endif; ?>
                                     <button type="button" id="refresh-feeds-btn" class="btn-mini" onclick="refreshFeedsList()"><i class="fa-solid fa-rotate-right"></i> Sync</button>
                                 </div>
                             </div>

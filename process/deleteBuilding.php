@@ -1,9 +1,11 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['building']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -37,7 +39,7 @@ try {
 
     // 1. FETCH BUILDING NAME FOR LOGGING AND ERROR MESSAGES
     // We execute this first to ensure the ID exists and to get the name for the audit log
-    $name_sql = "SELECT BUILDING_NAME FROM BUILDINGS WHERE BUILDING_ID = :bid";
+    $name_sql = "SELECT BUILDING_NAME FROM buildings WHERE BUILDING_ID = :bid";
     $name_stmt = $conn->prepare($name_sql);
     $name_stmt->execute([':bid' => $building_id]);
     
@@ -45,7 +47,7 @@ try {
     $building_name = $building_row['BUILDING_NAME'] ?? 'ID ' . $building_id;
 
     // 2. HARD DELETE BUILDING (Permanent removal)
-    $sqlDelete = "DELETE FROM BUILDINGS WHERE BUILDING_ID = :building_id";
+    $sqlDelete = "DELETE FROM buildings WHERE BUILDING_ID = :building_id";
     $stmt = $conn->prepare($sqlDelete);
     $stmt->execute([':building_id' => $building_id]);
 
@@ -59,7 +61,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Permanently Deleted Building: $building_name (ID: $building_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'HARD_DELETE_BUILDING', 'BUILDINGS', :details, :ip)";
@@ -95,7 +97,7 @@ try {
     // Check for MySQL Integrity Constraint Violation (Code 1451)
     // This corresponds to Oracle's ORA-02292 (Child record found)
     if ($e->errorInfo[1] == 1451) {
-        $errorMsg = "Deletion Failed: Building '$building_name' cannot be deleted because it is still linked to one or more **Pens**. Please delete or move all Pens currently housed in this building first.";
+        $errorMsg = "Deletion Failed: Building '$building_name' cannot be deleted because it is still used by pens, animal records or transaction history. Please delete or move all Pens and animals in this building first.";
     }
 
     // Redirect Error

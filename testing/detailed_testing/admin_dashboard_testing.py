@@ -6,6 +6,7 @@ Requires  : pip install selenium webdriver-manager
 """
 
 import time
+import os
 import unittest
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -15,9 +16,11 @@ from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
-BASE_URL      = "https://fallalishly-unposed-iliana.ngrok-free.dev/FarmSystem/views/login.php"  # ← update this
-VALID_EMAIL   = "vinxvadezxz@gmail.com"
-VALID_PASS    = "v1i1n1x1"
+# Base URL of the app, e.g. http://localhost/FarmSystem  (set FARM_TEST_URL)
+APP_URL = os.environ.get("FARM_TEST_URL", "http://localhost/FarmSystem").rstrip("/")
+BASE_URL      = APP_URL + "/views/login.php"  # ← update this
+VALID_EMAIL   = os.environ.get("FARM_TEST_EMAIL", "")
+VALID_PASS    = os.environ.get("FARM_TEST_PASSWORD", "")
 INVALID_EMAIL = "notanemail"
 INVALID_PASS  = ""
 TIMEOUT       = 10  # seconds

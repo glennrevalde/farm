@@ -3,6 +3,8 @@
 header('Content-Type: application/json');
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireFarmMember();
 
 $pen_id = isset($_GET['pen_id']) ? trim($_GET['pen_id']) : '';
 
@@ -26,8 +28,8 @@ $sql = "SELECT
                 ar.TAG_NO, 
                 ar.ACQUISITION_COST,
                 b.BREED_NAME 
-            FROM ANIMAL_RECORDS ar
-            LEFT JOIN BREEDS b ON ar.BREED_ID = b.BREED_ID
+            FROM animal_records ar
+            LEFT JOIN breeds b ON ar.BREED_ID = b.BREED_ID
             WHERE ar.PEN_ID = :pen_id 
             ORDER BY ar.ANIMAL_ID ASC";
     

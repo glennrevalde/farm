@@ -8,7 +8,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('animal_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php'; 
 
 // --- 1. GET FILTER INPUTS ---
@@ -123,7 +122,7 @@ try {
 
     $types = $conn->query("SELECT * FROM animal_type ORDER BY ANIMAL_TYPE_NAME")->fetchAll();
     $breeds_list = [];
-    if ($filter_type) { $b_stmt = $conn->prepare("SELECT * FROM breeds WHERE ANIMAL_TYPE_ID = ? ORDER BY BREED_NAME"); $b_stmt->execute([$filter_type]); $breeds_list = $b_stmt->fetchAll(); }
+    if ($animal_type) { $b_stmt = $conn->prepare("SELECT * FROM breeds WHERE ANIMAL_TYPE_ID = ? ORDER BY BREED_NAME"); $b_stmt->execute([$animal_type]); $breeds_list = $b_stmt->fetchAll(); }
     else { $breeds_list = $conn->query("SELECT * FROM breeds ORDER BY BREED_NAME")->fetchAll(); }
     $stages_list = $conn->query("SELECT * FROM animal_classifications ORDER BY CLASS_ID")->fetchAll();
 
@@ -1341,10 +1340,10 @@ $_SESSION['animal_report_url'] = $url;
                                 ?>
                                 <tr>
                                     <td data-label="Tag No" class="col-name" style="padding-left:1.75rem;">
-                                        <span class="tooltip-trigger" title="<?= $age_text ?>"><?= htmlspecialchars($row['TAG_NO']) ?></span>
+                                        <span class="tooltip-trigger" title="<?= $age_text ?>"><?= htmlspecialchars($row['TAG_NO'] ?? '') ?></span>
                                     </td>
                                     <td data-label="Stage"><?= htmlspecialchars($row['STAGE_NAME'] ?? '—') ?></td>
-                                    <td data-label="Status"><span class="badge <?= $statusClass ?>"><?= htmlspecialchars($row['CURRENT_STATUS']) ?></span></td>
+                                    <td data-label="Status"><span class="badge <?= $statusClass ?>"><?= htmlspecialchars($row['CURRENT_STATUS'] ?? '') ?></span></td>
                                     <td data-label="Repro Info">
                                         <?php if($row['curr_sow_status'] === '-' && $row['count_dry'] == 0 && $row['count_service'] == 0): ?>
                                             <span style="color:var(--text-muted);">N/A</span>
@@ -1456,15 +1455,15 @@ $_SESSION['animal_report_url'] = $url;
                             ?>
                             <tr>
                                 <td data-label="Tag No" class="col-name" style="padding-left:1.75rem;">
-                                    <span class="tooltip-trigger" title="<?= $age_text ?>"><?= htmlspecialchars($row['TAG_NO']) ?></span>
+                                    <span class="tooltip-trigger" title="<?= $age_text ?>"><?= htmlspecialchars($row['TAG_NO'] ?? '') ?></span>
                                 </td>
                                 <td data-label="Classification">
                                     <div><?= htmlspecialchars($row['STAGE_NAME'] ?? 'Unknown') ?></div>
-                                    <div class="col-sub"><?= htmlspecialchars($row['ANIMAL_TYPE_NAME']) ?></div>
+                                    <div class="col-sub"><?= htmlspecialchars($row['ANIMAL_TYPE_NAME'] ?? '') ?></div>
                                 </td>
-                                <td data-label="Breed"><?= htmlspecialchars($row['BREED_NAME']) ?></td>
-                                <td data-label="Sex"><?= htmlspecialchars($row['SEX']) ?></td>
-                                <td data-label="Status"><span class="badge <?= $statusClass ?>"><?= htmlspecialchars($row['CURRENT_STATUS']) ?></span></td>
+                                <td data-label="Breed"><?= htmlspecialchars($row['BREED_NAME'] ?? '') ?></td>
+                                <td data-label="Sex"><?= htmlspecialchars($row['SEX'] ?? '') ?></td>
+                                <td data-label="Status"><span class="badge <?= $statusClass ?>"><?= htmlspecialchars($row['CURRENT_STATUS'] ?? '') ?></span></td>
                                 <td data-label="Repro Info">
                                     <?php if($row['curr_sow_status'] === '-' && $row['count_dry'] == 0 && $row['count_service'] == 0): ?>
                                         <span style="color:var(--text-muted);">N/A</span>

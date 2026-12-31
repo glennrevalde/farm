@@ -1,7 +1,9 @@
 <?php
 // process/processFcrConfig.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['fcr_management']);
 
 $action = $_REQUEST['action'] ?? '';
 $user_id = $_SESSION['user']['USER_ID'] ?? 0;
@@ -124,12 +126,16 @@ if ($action === 'list') {
         elseif ($r['CONFIG_TYPE'] == 'Building') $desc = $r['BUILDING_NAME'];
         elseif ($r['CONFIG_TYPE'] == 'Pen') $desc = $r['PEN_NAME'];
         else $desc = $r['MIN_AGE_DAYS'] . " - " . $r['MAX_AGE_DAYS'] . " Days";
+        $desc = htmlspecialchars((string)$desc, ENT_QUOTES, 'UTF-8');
+        $cfgType = htmlspecialchars((string)$r['CONFIG_TYPE'], ENT_QUOTES, 'UTF-8');
+        $cfgFcr = htmlspecialchars((string)$r['TARGET_FCR'], ENT_QUOTES, 'UTF-8');
+        $cfgId = (int)$r['CONFIG_ID'];
 
         echo "<tr>
-                <td><b>{$r['CONFIG_TYPE']}</b></td>
+                <td><b>{$cfgType}</b></td>
                 <td>$desc</td>
-                <td style='color:#f59e0b'>{$r['TARGET_FCR']}</td>
-                <td><button onclick='deleteConfig({$r['CONFIG_ID']})' style='color:#ef4444;background:none;border:none;cursor:pointer'>🗑️</button></td>
+                <td style='color:#f59e0b'>{$cfgFcr}</td>
+                <td><button onclick='deleteConfig({$cfgId})' style='color:#ef4444;background:none;border:none;cursor:pointer'>Delete</button></td>
               </tr>";
     }
     echo '</tbody></table>';
@@ -162,11 +168,13 @@ if ($action === 'view_animals') {
             LEFT JOIN locations l ON b.LOCATION_ID = l.LOCATION_ID
             WHERE a.IS_ACTIVE = 1";
             
-    if($filterLoc) $sql .= " AND l.LOCATION_ID = $filterLoc";
-    if($filterBldg) $sql .= " AND b.BUILDING_ID = $filterBldg";
-    if($filterPen) $sql .= " AND p.PEN_ID = $filterPen";
+    $params = [];
+    if($filterLoc) { $sql .= " AND l.LOCATION_ID = ?"; $params[] = (int)$filterLoc; }
+    if($filterBldg) { $sql .= " AND b.BUILDING_ID = ?"; $params[] = (int)$filterBldg; }
+    if($filterPen) { $sql .= " AND p.PEN_ID = ?"; $params[] = (int)$filterPen; }
     
-    $stmt = $conn->query($sql);
+    $stmt = $conn->prepare($sql);
+    $stmt->execute($params);
     $animals = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // Fetch Rules

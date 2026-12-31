@@ -6,7 +6,10 @@
 // =========================================================
 if (isset($_GET['action'])) {
     include '../config/Connection.php';
+    require_once __DIR__ . '/../security/checkAccess.php';
+    requireAccess(['group_vitamins']);
     include '../functions/getUsersLocation.php';
+    require_once __DIR__ . '/../config/FarmBooks.php';
     while (ob_get_level()) ob_end_clean();
     header('Content-Type: application/json');
 
@@ -15,30 +18,31 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings' && isset($_GET['location_id'])) {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['location_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['location_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
 
         if ($action === 'get_pens' && isset($_GET['building_id'])) {
-            $stmt = $conn->prepare("SELECT PEN_ID, PEN_NAME FROM pens WHERE BUILDING_ID = ? ORDER BY PEN_NAME");
-            $stmt->execute([$_GET['building_id']]);
+            $stmt = $conn->prepare("SELECT p.PEN_ID, p.PEN_NAME FROM pens p JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?) ORDER BY p.PEN_NAME");
+            $stmt->execute([(int)$_GET['building_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
 
         if ($action === 'get_animals' && isset($_GET['pen_id'])) {
-            $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND IS_ACTIVE = 1 AND CURRENT_STATUS != 'Sold' ORDER BY TAG_NO");
-            $stmt->execute([$_GET['pen_id']]);
+            $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND IS_ACTIVE = 1 AND CURRENT_STATUS != 'Sold' AND (? = 1000 OR LOCATION_ID = ?) ORDER BY TAG_NO");
+            $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
 
         // --- NEW: AJAX HANDLER TO REFRESH SUPPLEMENTS LIVE ---
         if ($action === 'get_vitamins') {
             $locId = $_GET['location_id'] ?? '';
+            if ($USER_LOCATION_ != 1000) { $locId = (int)$USER_LOCATION_; }
             if (!$locId) { echo json_encode([]); exit; }
             
-            $stmt = $conn->prepare("SELECT SUPPLY_ID, SUPPLY_NAME FROM VITAMINS_SUPPLEMENTS WHERE LOCATION_ID = ? ORDER BY SUPPLY_NAME ASC");
-            $stmt->execute([$locId]);
-            echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+            // supplements stocked at that location (inventory of the books)
+            echo json_encode(array_map(fn($i) => ['SUPPLY_ID' => $i['ITEM_ID'], 'SUPPLY_NAME' => $i['ITEM_NAME'], 'TOTAL_STOCK' => $i['TOTAL_QTY'], 'UNIT_ABBR' => $i['UNIT_ABBR']],
+                farm_use_item_options($conn, 'vitamins', (int)$locId)));
             exit;
         }
 
@@ -57,7 +61,7 @@ if (isset($_GET['action'])) {
 
             if ($USER_LOCATION_ != 1000) { $where[] = "l.LOCATION_ID = ?"; $params[] = $USER_LOCATION_; }
             if ($loc_f)     { $where[] = "l.LOCATION_ID = ?"; $params[] = $loc_f; }
-            if ($search)    { $where[] = "(a.TAG_NO LIKE ? OR v.ADMINISTERED_BY LIKE ? OR vs.SUPPLY_NAME LIKE ?)"; $params[] = "%$search%"; $params[] = "%$search%"; $params[] = "%$search%"; }
+            if ($search)    { $where[] = "(a.TAG_NO LIKE ? OR v.ADMINISTERED_BY LIKE ? OR vs.name LIKE ?)"; $params[] = "%$search%"; $params[] = "%$search%"; $params[] = "%$search%"; }
             if ($date_from) { $where[] = "DATE(v.TRANSACTION_DATE) >= ?"; $params[] = $date_from; }
             if ($date_to)   { $where[] = "DATE(v.TRANSACTION_DATE) <= ?";  $params[] = $date_to; }
 
@@ -65,10 +69,10 @@ if (isset($_GET['action'])) {
 
             $count_stmt = $conn->prepare("
                 SELECT COUNT(*)
-                FROM VITAMINS_SUPPLEMENTS_TRANSACTIONS v
+                FROM vitamins_supplements_transactions v
                 JOIN animal_records a  ON v.ANIMAL_ID = a.ANIMAL_ID
                 JOIN locations l       ON a.LOCATION_ID = l.LOCATION_ID
-                LEFT JOIN VITAMINS_SUPPLEMENTS vs ON v.ITEM_ID = vs.SUPPLY_ID
+                LEFT JOIN items vs ON vs.id = v.ITEM_ID
                 WHERE $where_sql
             ");
             $count_stmt->execute($params);
@@ -79,11 +83,11 @@ if (isset($_GET['action'])) {
                        DATE_FORMAT(v.TRANSACTION_DATE, '%m/%d/%Y %h:%i %p') AS FORMATTED_DATE,
                        a.TAG_NO,
                        l.LOCATION_NAME,
-                       vs.SUPPLY_NAME
-                FROM VITAMINS_SUPPLEMENTS_TRANSACTIONS v
+                       COALESCE(vs.name, 'Item no longer listed') AS SUPPLY_NAME
+                FROM vitamins_supplements_transactions v
                 JOIN animal_records a  ON v.ANIMAL_ID = a.ANIMAL_ID
                 JOIN locations l       ON a.LOCATION_ID = l.LOCATION_ID
-                LEFT JOIN VITAMINS_SUPPLEMENTS vs ON v.ITEM_ID = vs.SUPPLY_ID
+                LEFT JOIN items vs ON vs.id = v.ITEM_ID
                 WHERE $where_sql
                 ORDER BY v.TRANSACTION_DATE DESC, v.VST_ID DESC
                 LIMIT $limit OFFSET $offset
@@ -91,6 +95,13 @@ if (isset($_GET['action'])) {
             $stmt = $conn->prepare($sql);
             $stmt->execute($params);
             $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            // Rendered with innerHTML on the page → escape the free-text fields
+            foreach ($rows as &$r) {
+                foreach (['TAG_NO', 'ADMINISTERED_BY', 'SUPPLY_NAME', 'DOSAGE', 'REMARKS', 'LOCATION_NAME'] as $k) {
+                    if (isset($r[$k])) $r[$k] = htmlspecialchars((string)$r[$k], ENT_QUOTES);
+                }
+            }
+            unset($r);
 
             echo json_encode([
                 'success' => true,
@@ -125,28 +136,28 @@ $page = "transactions";
 $event_ids = trim($_GET['event_ids'] ?? '');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php';
 
 // --- PAGE INIT ---
 try {
     if ($USER_LOCATION_ != 1000) {
-        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
+        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
         $stmt->execute([$USER_LOCATION_]);
         $locs = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } else {
-        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
     }
 
     $personnel = $conn->query("
         SELECT FULL_NAME COLLATE utf8mb4_general_ci AS FULL_NAME, POSITION FROM employees WHERE STATUS = 'Active'
         UNION
-        SELECT FULL_NAME COLLATE utf8mb4_general_ci AS FULL_NAME, 'Veterinarian' AS POSITION FROM VETERINARIANS WHERE IS_ACTIVE = 1
+        SELECT FULL_NAME COLLATE utf8mb4_general_ci AS FULL_NAME, 'Veterinarian' AS POSITION FROM veterinarians WHERE IS_ACTIVE = 1
         ORDER BY FULL_NAME ASC
     ")->fetchAll(PDO::FETCH_ASSOC);
 
-    // Load supplements from VITAMINS_SUPPLEMENTS table
-    $vitamins = $conn->query("SELECT SUPPLY_ID, SUPPLY_NAME FROM VITAMINS_SUPPLEMENTS ORDER BY SUPPLY_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+    // Supplements of the inventory of the books (stocked at the user's location, or at any location)
+    $vitamins = array_map(fn($i) => ['SUPPLY_ID' => $i['ITEM_ID'], 'SUPPLY_NAME' => $i['ITEM_NAME']],
+        farm_use_item_options($conn, 'vitamins', $USER_LOCATION_ != 1000 ? (int)$USER_LOCATION_ : null));
 
 } catch (Exception $e) { $locs = []; $personnel = []; $vitamins = []; }
 ?>
@@ -480,7 +491,7 @@ try {
                 <div class="form-group">
                     <div class="form-label">
                         <span>Default Supplement <span style="color:var(--red);">*</span></span>
-                        <a href="purch_vitamins_supplements.php" target="_blank" class="resource-link" title="Opens in a new tab">Manage Inventory <i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+                        <?php if (farm_books_allowed()): ?><a href="<?= htmlspecialchars(farm_books_url('inv.center')) ?>" target="_blank" class="resource-link" title="Opens the Inventory Center of Accounting in a new tab">Manage Inventory <i class="fa-solid fa-arrow-up-right-from-square"></i></a><?php endif; ?>
                     </div>
                     <div class="input-with-btn">
                         <div class="select-wrap" id="wrap-vitamin" style="flex:1;">
@@ -986,7 +997,7 @@ async function loadHistory(page) {
     const to = document.getElementById('histTo').value;
 
     try {
-        const query = `action=get_vitamin_history&p=${page}&search=${search}&loc_filter=${loc}&date_from=${from}&date_to=${to}`;
+        const query = `action=get_vitamin_history&p=${page}&search=${encodeURIComponent(search)}&loc_filter=${loc}&date_from=${from}&date_to=${to}`;
         const res = await fetch(`?${query}`);
         const result = await res.json();
 

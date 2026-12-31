@@ -8,7 +8,7 @@ include '../security/checkAccess.php';
 checkAccess('medication');
 $page="transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 
 try {
@@ -22,13 +22,12 @@ try {
                           a.TAG_NO,
                           a.ANIMAL_ID,
                           a.LOCATION_ID, a.BUILDING_ID, a.PEN_ID,
-                          m.SUPPLY_NAME AS ITEM_NAME,
-                          m.SUPPLY_ID AS ITEM_ID,
-                          u.UNIT_ABBR
-                          FROM TREATMENT_TRANSACTIONS tt
-                          LEFT JOIN ANIMAL_RECORDS a ON tt.ANIMAL_ID = a.ANIMAL_ID
-                          LEFT JOIN MEDICINES m ON tt.ITEM_ID = m.SUPPLY_ID
-                          LEFT JOIN UNITS u ON m.UNIT_ID = u.UNIT_ID
+                          COALESCE(m.name, 'Item no longer listed') AS ITEM_NAME,
+                          tt.ITEM_ID AS ITEM_ID,
+                          m.unit AS UNIT_ABBR
+                          FROM treatment_transactions tt
+                          LEFT JOIN animal_records a ON tt.ANIMAL_ID = a.ANIMAL_ID
+                          LEFT JOIN items m ON m.id = tt.ITEM_ID
                           ORDER BY tt.TRANSACTION_DATE DESC, tt.TT_ID DESC";
     
     $stmt = $conn->prepare($transactions_sql);
@@ -36,25 +35,13 @@ try {
     $transactions_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 2. Fetch Locations
-    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC";
+    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC";
     $stmt = $conn->prepare($locations_sql);
     $stmt->execute();
     $locations = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    // 3. Fetch Items (Added Expiration Date)
-    $items_sql = "SELECT 
-                    m.SUPPLY_ID AS ITEM_ID, 
-                    m.SUPPLY_NAME AS ITEM_NAME, 
-                    m.TOTAL_STOCK AS TOTAL_QTY,
-                    m.EXPIRATION_DATE,
-                    u.UNIT_ABBR
-                FROM MEDICINES m
-                JOIN UNITS u ON m.UNIT_ID = u.UNIT_ID
-                WHERE m.TOTAL_STOCK > 0  -- Optional: Show only items with stock
-                ORDER BY m.SUPPLY_NAME ASC, m.EXPIRATION_DATE ASC";
-    $stmt = $conn->prepare($items_sql);
-    $stmt->execute();
-    $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // 3. Medicines in the inventory of the books, with the stock at each location
+    $items = farm_use_item_options($conn, 'medication');
 
 } catch (Exception $e) {
     $transactions_data = [];
@@ -226,7 +213,7 @@ try {
                         <div class="form-row-cascading">
                             <div class="form-group">
                                 <label for="location_id">Location</label>
-                                <select id="location_id" onchange="loadBuildings(this.value)">
+                                <select id="location_id" onchange="loadBuildings(this.value); updateStockInfo();">
                                     <option value="">Select...</option>
                                     <?php foreach($locations as $loc): ?>
                                         <option value="<?= $loc['LOCATION_ID'] ?>"><?= $loc['LOCATION_NAME'] ?></option>
@@ -256,17 +243,15 @@ try {
 
                         <h3>2. Treatment Details</h3>
                         <div class="form-group">
-                            <label for="item">Medication (Name - Stock - Expiry) <span>*</span></label>
+                            <label for="item">Medication (Name - Stock on hand) <span>*</span></label>
                             <select id="item" name="item_id" required onchange="updateStockInfo()">
                                 <option value="">Select Medication</option>
-                                <?php foreach($items as $item): 
-                                    $expDate = $item['EXPIRATION_DATE'] ? date('M Y', strtotime($item['EXPIRATION_DATE'])) : 'No Exp';
-                                ?>
-                                    <option value="<?= $item['ITEM_ID'] ?>" 
-                                            data-quantity="<?= $item['TOTAL_QTY'] ?? 0 ?>"
-                                            data-units="<?= $item['UNIT_ABBR'] ?? 'pcs' ?>"
-                                            data-expiry="<?= $expDate ?>">
-                                            <?= htmlspecialchars($item['ITEM_NAME']) ?> (<?= $item['TOTAL_QTY'] ?> <?= $item['UNIT_ABBR'] ?>) - Exp: <?= $expDate ?>
+                                <?php foreach($items as $item): ?>
+                                    <option value="<?= (int)$item['ITEM_ID'] ?>" 
+                                            data-quantity="<?= (float)$item['TOTAL_QTY'] ?>"
+                                            data-stock="<?= htmlspecialchars(json_encode($item['BY_LOCATION'])) ?>"
+                                            data-units="<?= htmlspecialchars($item['UNIT_ABBR'] ?? 'units') ?>">
+                                            <?= htmlspecialchars($item['ITEM_NAME']) ?> (<?= farm_qty($item['TOTAL_QTY'], $item['UNIT_ABBR']) ?>)
                                     </option>
                                 <?php endforeach; ?>
                             </select>
@@ -518,10 +503,14 @@ try {
                 return;
             }
             document.getElementById("units_used_span").textContent = '(' + (selectedOption.dataset.units || 'units') + ') *';
-            const quantity = parseFloat(selectedOption.dataset.quantity) || 0;
-            const expiry = selectedOption.dataset.expiry || 'N/A';
+            // stock at the animal's location when one is chosen (the medicine is taken from that location's stock)
+            const locId = document.getElementById('location_id').value;
+            let byLoc = {};
+            try { byLoc = JSON.parse(selectedOption.dataset.stock || '{}') || {}; } catch (e) { byLoc = {}; }
+            const quantity = locId ? (parseFloat(byLoc[locId]) || 0) : (parseFloat(selectedOption.dataset.quantity) || 0);
+            const where = locId ? 'at this location' : 'at all locations';
             
-            stockInfo.innerHTML = `📦 Available: ${quantity.toFixed(2)} ${selectedOption.dataset.units} | 📅 Exp: ${expiry}`;
+            stockInfo.textContent = `Available ${where}: ${quantity.toFixed(2)} ${selectedOption.dataset.units}`;
             stockInfo.className = quantity < 10 ? 'stock-info low-stock' : 'stock-info';
             stockInfo.style.display = 'block';
         }

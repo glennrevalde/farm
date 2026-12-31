@@ -11,8 +11,8 @@ include '../config/Connection.php';
 
 include '../security/checkAccess.php';
 checkAccess('animal_cost');
+include '../functions/getUsersLocation.php';
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // --- AJAX HANDLER FOR DROPDOWNS ---
 if (isset($_GET['action'])) {
@@ -23,21 +23,22 @@ if (isset($_GET['action'])) {
 
     try {
         if ($action === 'get_buildings' && isset($_GET['location_id'])) {
-            $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM BUILDINGS WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['location_id']]);
+            $req_loc = ($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['location_id'];
+            $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
+            $stmt->execute([$req_loc]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
         if ($action === 'get_pens' && isset($_GET['building_id'])) {
-            $stmt = $conn->prepare("SELECT PEN_ID, PEN_NAME FROM PENS WHERE BUILDING_ID = ? ORDER BY PEN_NAME");
-            $stmt->execute([$_GET['building_id']]);
+            $stmt = $conn->prepare("SELECT p.PEN_ID, p.PEN_NAME FROM pens p JOIN buildings b ON p.BUILDING_ID = b.BUILDING_ID WHERE p.BUILDING_ID = ? AND (? = 1000 OR b.LOCATION_ID = ?) ORDER BY p.PEN_NAME");
+            $stmt->execute([(int)$_GET['building_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
         // New: Get Animals for Dropdown
         if ($action === 'get_animals' && isset($_GET['pen_id'])) {
-            $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND IS_ACTIVE = 1 ORDER BY TAG_NO");
-            $stmt->execute([$_GET['pen_id']]);
+            $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND IS_ACTIVE = 1 AND (? = 1000 OR LOCATION_ID = ?) ORDER BY TAG_NO");
+            $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
@@ -52,6 +53,9 @@ $building_id = $_GET['building_id'] ?? '';
 $pen_id      = $_GET['pen_id'] ?? '';
 $animal_id   = $_GET['animal_id'] ?? ''; // From Dropdown
 $search      = $_GET['search'] ?? '';    // From Search Box
+if ($USER_LOCATION_ != 1000) {
+    $location_id = (string)$USER_LOCATION_;
+}
 
 // --- MAIN AGGREGATE QUERY ---
 $sql = "
@@ -111,7 +115,10 @@ $sql = "
 // Apply Filters
 $params = [];
 
-if ($location_id) {
+if ($USER_LOCATION_ != 1000) {
+    $sql .= " AND ar.LOCATION_ID = ?";
+    $params[] = $USER_LOCATION_;
+} elseif ($location_id) {
     $sql .= " AND ar.LOCATION_ID = ?";
     $params[] = $location_id;
 }
@@ -144,12 +151,18 @@ try {
     $data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // Fetch Locations for Initial Dropdown
-    $locStmt = $conn->prepare("SELECT * FROM locations ORDER BY LOCATION_NAME");
-    $locStmt->execute();
+    if ($USER_LOCATION_ != 1000) {
+        $locStmt = $conn->prepare("SELECT * FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME");
+        $locStmt->execute([$USER_LOCATION_]);
+    } else {
+        $locStmt = $conn->prepare("SELECT * FROM locations ORDER BY LOCATION_NAME");
+        $locStmt->execute();
+    }
     $locations = $locStmt->fetchAll(PDO::FETCH_ASSOC);
 
 } catch (Exception $e) {
     $data = [];
+    $locations = $locations ?? [];
     $error = $e->getMessage();
 }
 
@@ -552,14 +565,14 @@ foreach ($data as $row) {
                     <tr>
                         <td>
                             <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
-                                <span class="tag-pill"><i class="fa-solid fa-tag me-1"></i> <?php echo $row['TAG_NO']; ?></span>
-                                <span style="font-weight:700; color:#fff;"><?php echo $row['ANIMAL_TYPE_NAME']; ?></span>
+                                <span class="tag-pill"><i class="fa-solid fa-tag me-1"></i> <?php echo htmlspecialchars($row['TAG_NO'] ?? ''); ?></span>
+                                <span style="font-weight:700; color:#fff;"><?php echo htmlspecialchars($row['ANIMAL_TYPE_NAME'] ?? ''); ?></span>
                             </div>
                             <div class="detail-row">
                                 <i class="fa-solid fa-location-dot"></i> 
-                                <?php echo $row['LOCATION_NAME']; ?> &bull; 
-                                <?php echo $row['BUILDING_NAME'] ?? '-'; ?> &bull; 
-                                <?php echo $row['PEN_NAME'] ?? '-'; ?>
+                                <?php echo htmlspecialchars($row['LOCATION_NAME'] ?? ''); ?> &bull; 
+                                <?php echo htmlspecialchars($row['BUILDING_NAME'] ?? '-'); ?> &bull; 
+                                <?php echo htmlspecialchars($row['PEN_NAME'] ?? '-'); ?>
                             </div>
                             <div class="detail-row" style="color:<?php echo $row['CURRENT_STATUS']=='Active'?'var(--emerald)':'var(--red)'; ?>; font-weight:600;">
                                 <?php if ($row['CURRENT_STATUS'] == 'Active'): ?>
@@ -642,10 +655,10 @@ foreach ($data as $row) {
     });
 
     // --- Select Data Logic ---
-    const selectedLocation = "<?php echo $location_id; ?>";
-    const selectedBuilding = "<?php echo $building_id; ?>";
-    const selectedPen = "<?php echo $pen_id; ?>";
-    const selectedAnimal = "<?php echo $animal_id; ?>";
+    const selectedLocation = <?php echo json_encode((string)$location_id); ?>;
+    const selectedBuilding = <?php echo json_encode((string)$building_id); ?>;
+    const selectedPen = <?php echo json_encode((string)$pen_id); ?>;
+    const selectedAnimal = <?php echo json_encode((string)$animal_id); ?>;
 
     document.addEventListener('DOMContentLoaded', async () => {
         if (selectedLocation) {

@@ -1,8 +1,10 @@
 <?php
 // process/saveAnimalFCR.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['fcr_management']);
 
 // Turn off error display for clean JSON output
 error_reporting(0);
@@ -113,7 +115,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ]);
 
     } catch (Exception $e) {
-        $conn->rollBack();
+        if ($conn->inTransaction()) $conn->rollBack();
         echo json_encode(['success' => false, 'message' => 'Database Error: ' . $e->getMessage()]);
     }
 } else {

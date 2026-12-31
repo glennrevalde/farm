@@ -1,7 +1,7 @@
 <?php
 // views/manage_access.php
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', 0);
 
 $page = "settings";
 include '../config/Connection.php';
@@ -10,7 +10,6 @@ include '../security/checkAccess.php';
 checkAccess('manage_accounts');
 include '../common/navbar.php';
 include '../config/PageList.php';   // provides $permission_map and $restricted_for_basic_roles
-include '../common/chat_support.php';
 
 // 1. Fetch all active users (exclude Super Admins, USER_TYPE=4)
 try {
@@ -23,7 +22,7 @@ try {
 
     $locations = $conn->query("
         SELECT LOCATION_ID, LOCATION_NAME
-        FROM   LOCATIONS
+        FROM   locations
         ORDER  BY LOCATION_NAME ASC
     ")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -32,7 +31,7 @@ try {
 }
 
 // 2. Handle user selection
-$selected_user      = $_GET['user_id'] ?? 0;
+$selected_user      = (int)($_GET['user_id'] ?? 0);
 $permissions        = [];
 $current_role       = 1;
 $current_location   = null;
@@ -62,6 +61,21 @@ if ($selected_user) {
 // 3. Pass both restriction lists to JS
 $restricted_json            = json_encode($restricted_for_basic_roles);
 $restricted_super_json      = json_encode($restricted_for_non_superadmin);
+
+// 4. Prepare JSON for Searchable Dropdown
+$js_users = [];
+foreach($users as $u) {
+    $rName = match((int)$u['USER_TYPE']) {
+        1 => 'New User', 2 => 'Farm Employee',
+        3 => 'Admin',    4 => 'Super Admin', default => 'Unknown'
+    };
+    $js_users[] = [
+        'id'   => $u['USER_ID'],
+        'name' => $u['FULL_NAME'],
+        'role' => $rName
+    ];
+}
+$js_users_json = json_encode($js_users);
 ?>
 
 <!DOCTYPE html>
@@ -131,6 +145,47 @@ $restricted_super_json      = json_encode($restricted_for_non_superadmin);
         }
         .form-control:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(59,130,246,0.15); }
         .hint-text { color: var(--text-muted); font-size: 0.8rem; }
+
+        /* ─── CUSTOM SEARCHABLE DROPDOWN ─── */
+        .searchable-dropdown { position: relative; width: 100%; }
+        .searchable-input {
+            background: var(--bg-base); border: 1px solid var(--border); color: white;
+            padding: 12px 40px 12px 16px;
+            border-radius: var(--radius-md); width: 100%; font-family: var(--font); font-size: 0.95rem;
+            outline: none; transition: var(--transition); box-sizing: border-box; cursor: text;
+        }
+        .searchable-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(59,130,246,0.15); }
+        .searchable-input::placeholder { color: var(--text-muted); }
+        
+        .dropdown-icon {
+            position: absolute; right: 16px; top: 50%; transform: translateY(-50%);
+            color: var(--text-muted); cursor: pointer; transition: var(--transition);
+        }
+        .searchable-input:focus ~ .dropdown-icon { color: var(--blue); transform: translateY(-50%) rotate(180deg); }
+        
+        .searchable-list {
+            position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 100;
+            background: var(--bg-elevated); border: 1px solid var(--border);
+            border-radius: var(--radius-md); max-height: 280px; overflow-y: auto;
+            display: none; box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+        }
+        /* Custom Scrollbar for list */
+        .searchable-list::-webkit-scrollbar { width: 6px; }
+        .searchable-list::-webkit-scrollbar-track { background: transparent; }
+        .searchable-list::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+
+        .searchable-list.show { display: block; animation: fadeIn 0.2s ease; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+        
+        .searchable-item {
+            padding: 12px 16px; color: var(--text-primary); cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.03);
+            font-size: 0.95rem; transition: var(--transition); display: flex; flex-direction: column; gap: 4px;
+        }
+        .searchable-item:last-child { border-bottom: none; }
+        .searchable-item:hover { background: var(--bg-hover); padding-left: 20px; }
+        .searchable-item strong { color: #fff; font-weight: 600; }
+        .searchable-item span.role { font-size: 0.75rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
+        .searchable-item:hover span.role { color: var(--blue); }
 
         /* ─── RESTRICTION BANNER ─── */
         .restriction-notice {
@@ -241,7 +296,6 @@ $restricted_super_json      = json_encode($restricted_for_non_superadmin);
             padding: 1rem 1.5rem; border-radius: var(--radius-md); box-shadow: 0 10px 25px rgba(0,0,0,0.5);
             font-size: 0.9rem; font-weight: 600; animation: slideIn 0.3s ease-out; display: flex; align-items: center; gap: 8px;
         }
-        @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
     </style>
 </head>
 <body>
@@ -251,22 +305,15 @@ $restricted_super_json      = json_encode($restricted_for_non_superadmin);
     <h1 class="page-title"><i class="fa-solid fa-shield-halved" style="color:var(--rose);"></i> User Access Control</h1>
 
     <div class="control-panel">
-        <form method="GET" style="display:flex; gap:20px; align-items:flex-end; width:100%; flex-wrap: wrap;">
-            <div class="form-group" style="max-width:400px; margin:0;">
+        <form method="GET" id="userSelectForm" style="display:flex; gap:20px; align-items:flex-end; width:100%; flex-wrap: wrap;">
+            <div class="form-group" style="max-width:400px; margin:0; flex: 1;">
                 <label>Select User to Configure:</label>
-                <select name="user_id" class="form-control" onchange="this.form.submit()" required>
-                    <option value="">-- Choose User --</option>
-                    <?php foreach($users as $u):
-                        $rName = match((int)$u['USER_TYPE']) {
-                            1 => 'New User', 2 => 'Farm Employee',
-                            3 => 'Admin',    4 => 'Super Admin', default => 'Unknown'
-                        };
-                    ?>
-                        <option value="<?= $u['USER_ID'] ?>" <?= $selected_user == $u['USER_ID'] ? 'selected' : '' ?>>
-                            <?= htmlspecialchars($u['FULL_NAME']) ?> (<?= $rName ?>)
-                        </option>
-                    <?php endforeach; ?>
-                </select>
+                <div class="searchable-dropdown">
+                    <input type="hidden" name="user_id" id="selected_user_id" value="<?= $selected_user ?>">
+                    <input type="text" id="user_search_input" class="searchable-input" placeholder="Search by name or role..." autocomplete="off">
+                    <i class="fa-solid fa-chevron-down dropdown-icon" onclick="document.getElementById('user_search_input').focus()"></i>
+                    <div class="searchable-list" id="user_dropdown_list"></div>
+                </div>
             </div>
         </form>
     </div>
@@ -295,10 +342,10 @@ $restricted_super_json      = json_encode($restricted_for_non_superadmin);
             <div class="form-group">
                 <label style="color:var(--blue);">User Role Hierarchy:</label>
                 <select name="role_id" id="roleSelector" class="form-control" onchange="applyRolePreset(this.value)">
-                    <option value="1" <?= $current_role == 1 ? 'selected' : '' ?>>👤 New User (No Access)</option>
-                    <option value="2" <?= $current_role == 2 ? 'selected' : '' ?>>🚜 Farm Employee (Operations)</option>
-                    <option value="3" <?= $current_role == 3 ? 'selected' : '' ?>>👔 Admin (Management)</option>
-                    <option value="4" <?= $current_role == 4 ? 'selected' : '' ?>>⚡ Super Admin (Full Control)</option>
+                    <option value="1" <?= $current_role == 1 ? 'selected' : '' ?>>New User (No Access)</option>
+                    <option value="2" <?= $current_role == 2 ? 'selected' : '' ?>>Farm Employee (Operations)</option>
+                    <option value="3" <?= $current_role == 3 ? 'selected' : '' ?>>Admin (Management)</option>
+                    <option value="4" <?= $current_role == 4 ? 'selected' : '' ?>>Super Admin (Full Control)</option>
                 </select>
                 <span class="hint-text">Changing this automatically configures permissions below.</span>
             </div>
@@ -399,6 +446,80 @@ $restricted_super_json      = json_encode($restricted_for_non_superadmin);
         t.innerHTML = `${type === 'error' ? '<i class="fa-solid fa-xmark"></i>' : '<i class="fa-solid fa-check"></i>'} ${msg}`;
         document.getElementById('toastContainer').appendChild(t);
         setTimeout(() => t.remove(), 3500);
+    }
+
+    // ── Searchable Dropdown Logic ─────────────────────────────────────────────
+    const usersData = <?= $js_users_json ?>;
+    const searchInput = document.getElementById('user_search_input');
+    const dropdownList = document.getElementById('user_dropdown_list');
+    const hiddenUserId = document.getElementById('selected_user_id');
+    const userSelectForm = document.getElementById('userSelectForm');
+
+    function renderUserList(filter = '') {
+        dropdownList.innerHTML = '';
+        const lowerFilter = filter.toLowerCase();
+        let matchCount = 0;
+
+        usersData.forEach(u => {
+            const searchText = `${u.name} ${u.role}`.toLowerCase();
+            if (searchText.includes(lowerFilter)) {
+                matchCount++;
+                const div = document.createElement('div');
+                div.className = 'searchable-item';
+                div.innerHTML = `<strong>${u.name}</strong><span class="role">${u.role}</span>`;
+                
+                div.onclick = () => {
+                    hiddenUserId.value = u.id;
+                    searchInput.value = `${u.name} (${u.role})`;
+                    dropdownList.classList.remove('show');
+                    userSelectForm.submit();
+                };
+                dropdownList.appendChild(div);
+            }
+        });
+
+        if (matchCount === 0) {
+            const div = document.createElement('div');
+            div.className = 'searchable-item';
+            div.innerHTML = `<span style="color:var(--text-muted); text-align:center; padding: 10px;">No users found matching "${filter}"</span>`;
+            div.style.pointerEvents = 'none';
+            dropdownList.appendChild(div);
+        }
+    }
+
+    if(searchInput) {
+        // Initial setup for existing selection
+        const selectedId = "<?= $selected_user ?>";
+        if (selectedId) {
+            const found = usersData.find(u => String(u.id) === String(selectedId));
+            if (found) {
+                searchInput.value = `${found.name} (${found.role})`;
+            }
+        }
+
+        searchInput.addEventListener('focus', () => {
+            searchInput.value = ''; // clear input to show all available
+            renderUserList('');
+            dropdownList.classList.add('show');
+        });
+
+        searchInput.addEventListener('input', (e) => {
+            renderUserList(e.target.value);
+            dropdownList.classList.add('show');
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.searchable-dropdown')) {
+                dropdownList.classList.remove('show');
+                // Revert to selected if blurred without choosing
+                const found = usersData.find(u => String(u.id) === String(hiddenUserId.value));
+                if (found) {
+                    searchInput.value = `${found.name} (${found.role})`;
+                } else {
+                    searchInput.value = '';
+                }
+            }
+        });
     }
 
     // ── Restriction lists (from PageList.php via PHP) ─────────────────────────
@@ -548,7 +669,7 @@ $restricted_super_json      = json_encode($restricted_for_non_superadmin);
     }
 
     // Close on outside click
-    modal.addEventListener('click', e => {
+    if (modal) modal.addEventListener('click', e => {
         if (e.target === modal) closeConfirmationModal();
     });
 </script>

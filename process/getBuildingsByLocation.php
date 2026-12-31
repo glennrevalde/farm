@@ -3,6 +3,8 @@
 header('Content-Type: application/json');
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireFarmMember();
 
 // Get location ID from query string
 $location_id = isset($_GET['location_id']) ? trim($_GET['location_id']) : '';
@@ -24,7 +26,7 @@ try {
 
     // Query to get buildings by location
     $sql = "SELECT BUILDING_ID, BUILDING_NAME 
-            FROM Buildings 
+            FROM buildings 
             WHERE LOCATION_ID = :location_id 
             ORDER BY BUILDING_NAME ASC";
     

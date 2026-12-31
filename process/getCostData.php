@@ -5,6 +5,8 @@ ini_set('display_errors', 0);
 header('Content-Type: application/json');
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireFarmMember();
 
 function getFloat($val) { return floatval($val ?: 0); }
 

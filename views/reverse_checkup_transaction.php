@@ -5,9 +5,10 @@ ini_set('display_errors', 0);
 $page = "transactions"; 
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 include '../security/checkAccess.php';
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $batches = [];
 $message = "";

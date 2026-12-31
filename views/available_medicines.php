@@ -8,20 +8,13 @@ include '../security/checkAccess.php';
 checkAccess('medication');
 $page="transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     // Fetch Medicines with Unit info
-    $supplies_sql = "SELECT m.*, u.UNIT_NAME, u.UNIT_ABBR 
-                     FROM MEDICINES m 
-                     LEFT JOIN UNITS u ON m.UNIT_ID = u.UNIT_ID 
-                     ORDER BY m.SUPPLY_NAME ASC";
-    
-    $stmt = $conn->prepare($supplies_sql);
-    $stmt->execute();
-    $supplies_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // Stock of the medicines in the inventory of the books (all locations)
+    $supplies_data = farm_stock_report($conn, 'medication', ['by_location' => false]);
 
 } catch (Exception $e) {
     echo "<script>console.error('Database Error: " . addslashes($e->getMessage()) . "');</script>";
@@ -131,9 +124,9 @@ try {
                 <h1>Available Medicines</h1>
                 <p>View and Manage Medicine Stock</p>
             </div>
-            <button class="add-btn" onclick="window.location.href='purch_medicines.php'">
-                + Add New Supply
-            </button>
+            <?php if (farm_books_allowed()): ?>
+            <a class="add-btn" href="<?= htmlspecialchars(farm_books_url('vend.receive_items')) ?>">+ Receive Medicines (Accounting)</a>
+            <?php endif; ?>
         </div>
 
         <div class="nav-tabs">

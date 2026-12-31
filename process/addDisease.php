@@ -1,9 +1,11 @@
 <?php
-session_start(); // 1. Start Session
+if (session_status() === PHP_SESSION_NONE) session_start(); // 1. Start Session
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['diseases']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -38,7 +40,7 @@ try {
     $conn->beginTransaction();
 
     // 1. INSERT NEW DISEASE
-    $sqlInsert = "INSERT INTO DISEASES (DISEASE_NAME, SYMPTOMS, NOTES) VALUES (:disease_name, :symptoms, :notes)";
+    $sqlInsert = "INSERT INTO diseases (DISEASE_NAME, SYMPTOMS, NOTES) VALUES (:disease_name, :symptoms, :notes)";
     $stmt = $conn->prepare($sqlInsert);
     
     $params = [
@@ -62,7 +64,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Added new Disease: $disease_name (ID: $new_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'ADD_DISEASE', 'DISEASES', :details, :ip)";

@@ -4,7 +4,9 @@ error_reporting(0); // CRITICAL: Suppress all warnings so JSON does not break
 ini_set('display_errors', 0);
 header('Content-Type: application/json');
 include '../config/Connection.php';
-session_start();
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_weights']);
+if (session_status() === PHP_SESSION_NONE) session_start();
 
 // 1. Security & Validation
 if (!isset($_SESSION['user'])) {

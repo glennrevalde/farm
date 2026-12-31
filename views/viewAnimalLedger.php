@@ -8,7 +8,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('animal_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $animal_id = $_GET['id'] ?? 0;
 
@@ -22,15 +21,15 @@ try {
                         l.LOCATION_NAME, bld.BUILDING_NAME, p.PEN_NAME,
                         m.TAG_NO as MOTHER_TAG, f.TAG_NO as FATHER_TAG,
                         DATEDIFF(NOW(), ar.BIRTH_DATE) AS DAYS_OLD
-                    FROM ANIMAL_RECORDS ar
-                    LEFT JOIN ANIMAL_TYPE at ON ar.ANIMAL_TYPE_ID = at.ANIMAL_TYPE_ID
-                    LEFT JOIN BREEDS b ON ar.BREED_ID = b.BREED_ID
-                    LEFT JOIN ANIMAL_CLASSIFICATIONS ac ON ar.CLASS_ID = ac.CLASS_ID
-                    LEFT JOIN LOCATIONS l ON ar.LOCATION_ID = l.LOCATION_ID
-                    LEFT JOIN BUILDINGS bld ON ar.BUILDING_ID = bld.BUILDING_ID
-                    LEFT JOIN PENS p ON ar.PEN_ID = p.PEN_ID
-                    LEFT JOIN ANIMAL_RECORDS m ON ar.MOTHER_ID = m.ANIMAL_ID
-                    LEFT JOIN ANIMAL_RECORDS f ON ar.FATHER_ID = f.ANIMAL_ID
+                    FROM animal_records ar
+                    LEFT JOIN animal_type at ON ar.ANIMAL_TYPE_ID = at.ANIMAL_TYPE_ID
+                    LEFT JOIN breeds b ON ar.BREED_ID = b.BREED_ID
+                    LEFT JOIN animal_classifications ac ON ar.CLASS_ID = ac.CLASS_ID
+                    LEFT JOIN locations l ON ar.LOCATION_ID = l.LOCATION_ID
+                    LEFT JOIN buildings bld ON ar.BUILDING_ID = bld.BUILDING_ID
+                    LEFT JOIN pens p ON ar.PEN_ID = p.PEN_ID
+                    LEFT JOIN animal_records m ON ar.MOTHER_ID = m.ANIMAL_ID
+                    LEFT JOIN animal_records f ON ar.FATHER_ID = f.ANIMAL_ID
                     WHERE ar.ANIMAL_ID = ?";
     $stmt = $conn->prepare($profile_sql);
     $stmt->execute([$animal_id]);
@@ -46,11 +45,11 @@ try {
         $feed_sql = "SELECT 
                         ft.TRANSACTION_DATE AS txn_date, 
                         'Feeding' AS type, 
-                        CONCAT('Consumed ', ft.QUANTITY_KG, ' kg of ', f.FEED_NAME) AS details,
+                        CONCAT('Consumed ', ft.QUANTITY_KG, ' kg of ', COALESCE(f.name, 'Item no longer listed')) AS details,
                         ft.TRANSACTION_COST AS cost,
                         ft.REMARKS AS remarks
                      FROM feed_transactions ft
-                     LEFT JOIN feeds f ON ft.FEED_ID = f.FEED_ID
+                     LEFT JOIN items f ON f.id = ft.FEED_ID
                      WHERE ft.ANIMAL_ID = ?";
         $stmt = $conn->prepare($feed_sql);
         $stmt->execute([$animal_id]);
@@ -62,11 +61,11 @@ try {
         $med_sql = "SELECT 
                         tt.TRANSACTION_DATE AS txn_date, 
                         'Medication' AS type, 
-                        CONCAT('Administered ', IFNULL(m.SUPPLY_NAME, 'Medicine'), ' - ', IFNULL(tt.DOSAGE, 'N/A')) AS details,
+                        CONCAT('Administered ', IFNULL(m.name, 'Medicine'), ' - ', IFNULL(tt.DOSAGE, 'N/A')) AS details,
                         tt.TOTAL_COST AS cost,
                         tt.REMARKS AS remarks
                     FROM treatment_transactions tt
-                    LEFT JOIN medicines m ON tt.ITEM_ID = m.SUPPLY_ID
+                    LEFT JOIN items m ON m.id = tt.ITEM_ID
                     WHERE tt.ANIMAL_ID = ?";
         $stmt = $conn->prepare($med_sql);
         $stmt->execute([$animal_id]);
@@ -78,11 +77,11 @@ try {
         $vax_sql = "SELECT 
                         vr.VACCINATION_DATE AS txn_date, 
                         'Vaccination' AS type, 
-                        CONCAT('Administered ', IFNULL(v.SUPPLY_NAME, 'Vaccine')) AS details,
+                        CONCAT('Administered ', IFNULL(v.name, 'Vaccine')) AS details,
                         (IFNULL(vr.VACCINATION_COST, 0) + IFNULL(vr.VACCINE_COST, 0)) AS cost,
                         vr.REMARKS AS remarks
                     FROM vaccination_records vr
-                    LEFT JOIN vaccines v ON vr.ITEM_ID = v.SUPPLY_ID
+                    LEFT JOIN items v ON v.id = vr.ITEM_ID
                     WHERE vr.ANIMAL_ID = ?";
         $stmt = $conn->prepare($vax_sql);
         $stmt->execute([$animal_id]);
@@ -94,11 +93,11 @@ try {
         $vit_sql = "SELECT 
                         vst.TRANSACTION_DATE AS txn_date, 
                         'Supplement' AS type, 
-                        CONCAT('Given ', IFNULL(vs.SUPPLY_NAME, 'Vitamins/Supplements'), ' - ', IFNULL(vst.DOSAGE, 'N/A')) AS details,
+                        CONCAT('Given ', IFNULL(vs.name, 'Vitamins/Supplements'), ' - ', IFNULL(vst.DOSAGE, 'N/A')) AS details,
                         vst.TOTAL_COST AS cost,
                         vst.REMARKS AS remarks
                     FROM vitamins_supplements_transactions vst
-                    LEFT JOIN vitamins_supplements vs ON vst.ITEM_ID = vs.SUPPLY_ID
+                    LEFT JOIN items vs ON vs.id = vst.ITEM_ID
                     WHERE vst.ANIMAL_ID = ?";
         $stmt = $conn->prepare($vit_sql);
         $stmt->execute([$animal_id]);
@@ -174,7 +173,9 @@ try {
     $error = $e->getMessage();
 }
 
-$net_cost = $animal['ACQUISITION_COST'] + array_sum(array_column($ledger, 'cost'));
+$animal = $animal ?? null;
+$ledger = $ledger ?? [];
+$net_cost = (float)($animal['ACQUISITION_COST'] ?? 0) + array_sum(array_column($ledger, 'cost'));
 
 ?>
 

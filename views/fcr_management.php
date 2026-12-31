@@ -5,7 +5,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('fcr_management');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php'; // ADDED LOCATION FUNCTION
 
 // Fetch Locations for Dropdowns

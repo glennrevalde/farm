@@ -1,144 +1,117 @@
 <?php
 // process/addFeedTransaction.php
-session_start();
+//
+// Group feeding: one or more feeds for the selected animals, as one batch.
+// The feeds come out of the accounting inventory at the animals' locations with one inventory adjustment
+// (charged to Livestock); each animal's share of each feed's cost is recorded on its feeding row and book value.
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['feeding']);
 
-// User Info
 $user_id = $_SESSION['user']['USER_ID'] ?? null;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
-$ip = $_SERVER['REMOTE_ADDR'];
+$ip = $_SERVER['REMOTE_ADDR'] ?? '';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     echo json_encode(['success' => false, 'message' => 'Invalid Request']); exit;
 }
 
+$posting = null;
 try {
     // 1. Inputs
-    $animal_ids = $_POST['animal_ids'] ?? [];
-    $feeds_json = $_POST['feeds'] ?? '[]';
-    $feeds = json_decode($feeds_json, true);
-    
-    // Safely format the datetime
+    $animal_ids = array_values(array_unique(array_filter(array_map('intval', (array)($_POST['animal_ids'] ?? [])))));
+    $feeds = json_decode($_POST['feeds'] ?? '[]', true);
+    if (!is_array($feeds)) $feeds = [];
+
     $raw_date = $_POST['transaction_date'] ?? date('Y-m-d H:i');
     $trans_date = str_replace('T', ' ', $raw_date);
     if (strlen($trans_date) == 16) { $trans_date .= ':00'; }
+    if (strtotime($trans_date) === false) throw new Exception("Invalid transaction date.");
 
     if (empty($animal_ids)) throw new Exception("No animals selected.");
     if (empty($feeds)) throw new Exception("No feeds selected.");
 
-    $animal_count = count($animal_ids);
-
-    $conn->beginTransaction();
-
-    // 2. Fetch specific Animal Data to get tags/pens for remarks
-    $placeholders = implode(',', array_fill(0, $animal_count, '?'));
+    // 2. Animals (tags and pens for the remarks)
+    $placeholders = implode(',', array_fill(0, count($animal_ids), '?'));
     $stmt = $conn->prepare("
-        SELECT a.ANIMAL_ID, a.TAG_NO, p.PEN_NAME 
-        FROM ANIMAL_RECORDS a 
-        LEFT JOIN PENS p ON a.PEN_ID = p.PEN_ID 
+        SELECT a.ANIMAL_ID, a.TAG_NO, p.PEN_NAME
+        FROM animal_records a
+        LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID
         WHERE a.ANIMAL_ID IN ($placeholders)
     ");
     $stmt->execute($animal_ids);
     $animals = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $animal_count = count($animals);
+    if ($animal_count === 0) throw new Exception("Selected animals were not found.");
 
-    // Extract unique pen names for the batch remark
     $unique_pens = array_unique(array_column($animals, 'PEN_NAME'));
     $pen_names_str = implode(', ', array_filter($unique_pens));
-    if(empty($pen_names_str)) $pen_names_str = 'Various / Unassigned';
+    if (empty($pen_names_str)) $pen_names_str = 'Various / Unassigned';
 
-    // 3. Prepare Statements (Prepare once, execute many times for performance)
-    $checkFeedStmt = $conn->prepare("SELECT FEED_NAME, TOTAL_WEIGHT_KG, TOTAL_COST FROM FEEDS WHERE FEED_ID = ? FOR UPDATE");
-    $updateFeedStmt = $conn->prepare("UPDATE FEEDS SET TOTAL_WEIGHT_KG = ?, TOTAL_COST = ?, DATE_UPDATED = NOW() WHERE FEED_ID = ?");
-    $insertTransStmt = $conn->prepare("INSERT INTO FEED_TRANSACTIONS (FEED_ID, ANIMAL_ID, TRANSACTION_DATE, QUANTITY_KG, TRANSACTION_COST, REMARKS, BATCH_ID) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    $opCostStmt = $conn->prepare("INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) VALUES (?, ?, ?, ?)");
-
-    // 4. Generate a Unique BATCH ID for this entire multi-feed transaction
-    $batch_id = uniqid('BATCH-', true);
-    $total_deducted_overall = 0;
-    $feed_names_used = [];
-
-    // 5. Process EACH selected feed
+    // 3. One row per animal and feed
+    $uses = [];
+    $perHead = [];
     foreach ($feeds as $feed_item) {
-        $feed_id = $feed_item['feed_id'];
-        $qty_per_head = floatval($feed_item['qty_per_head']);
-
-        if ($qty_per_head <= 0) continue; // Skip invalid quantities
-
-        $total_deduction = $animal_count * $qty_per_head;
-
-        // Fetch feed details & lock row
-        $checkFeedStmt->execute([$feed_id]);
-        $feed = $checkFeedStmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$feed || $feed['TOTAL_WEIGHT_KG'] < $total_deduction) {
-            $fname = $feed ? $feed['FEED_NAME'] : "Unknown Feed";
-            throw new Exception("Insufficient Stock for {$fname}. Need: {$total_deduction} kg, Have: " . ($feed['TOTAL_WEIGHT_KG'] ?? 0) . " kg");
-        }
-
-        // Calculate Weighted Average Cost
-        $cost_per_kg = ($feed['TOTAL_WEIGHT_KG'] > 0) ? ($feed['TOTAL_COST'] / $feed['TOTAL_WEIGHT_KG']) : 0;
-        $cost_per_animal = $qty_per_head * $cost_per_kg;
-
-        $remarks = "Bulk Feed: Pens ($pen_names_str)";
-        $op_description = "Feed: " . $feed['FEED_NAME'] . " (" . $qty_per_head . "kg)";
-
-        // Insert records for every animal
-        foreach ($animals as $animal) {
-            // A. Insert into Feed Transactions
-            $insertTransStmt->execute([
-                $feed_id,
-                $animal['ANIMAL_ID'],
-                $trans_date,
-                $qty_per_head,
-                $cost_per_animal,
-                $remarks,
-                $batch_id 
-            ]);
-
-            // B. Insert into Operational Cost
-            if ($cost_per_animal > 0) {
-                $opCostStmt->execute([
-                    $animal['ANIMAL_ID'],
-                    $cost_per_animal,
-                    $op_description,
-                    $trans_date
-                ]);
-            }
-        }
-
-        // Update Inventory for this specific feed
-        $new_weight = $feed['TOTAL_WEIGHT_KG'] - $total_deduction;
-        $new_cost = $feed['TOTAL_COST'] - ($total_deduction * $cost_per_kg);
-        
-        // Safety check to prevent floating point negative anomalies
-        if($new_weight <= 0.001) { 
-            $new_weight = 0; 
-            $new_cost = 0; 
-        } 
-        
-        $updateFeedStmt->execute([$new_weight, $new_cost, $feed_id]);
-
-        $total_deducted_overall += $total_deduction;
-        $feed_names_used[] = $feed['FEED_NAME'];
+        $feed_id = (int)($feed_item['feed_id'] ?? 0);
+        $qty_per_head = farm_use_qty('feed', $feed_item['qty_per_head'] ?? 0);
+        if (!$feed_id || $qty_per_head <= 0) continue;
+        $perHead[$feed_id] = round(($perHead[$feed_id] ?? 0) + $qty_per_head, 3);
     }
+    if (!$perHead) throw new Exception("No valid feed quantities were processed.");
+    foreach ($perHead as $feed_id => $qty_per_head) {
+        foreach ($animals as $a) {
+            $uses[$feed_id . ':' . $a['ANIMAL_ID']] = ['animal_id' => (int)$a['ANIMAL_ID'], 'item_id' => $feed_id, 'qty' => $qty_per_head];
+        }
+    }
+
+    $batch_id = uniqid('BATCH-', true);
+    $conn->beginTransaction();
+
+    // 4. Take the feeds out of stock (books)
+    $posting = FarmBooks::useOnAnimals($conn, 'feed', $uses, $trans_date, "Bulk feeding: Pens ($pen_names_str), $animal_count animals", $batch_id);
+
+    // 5. Farm records
+    $insertTransStmt = $conn->prepare("INSERT INTO feed_transactions
+        (FEED_ID, ANIMAL_ID, TRANSACTION_DATE, QUANTITY_KG, TRANSACTION_COST, REMARKS, BATCH_ID, ACCT_TXN_ID, LOCATION_ID)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    $opCostStmt = $conn->prepare("INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) VALUES (?, ?, ?, ?)");
+    $remarks = "Bulk Feed: Pens ($pen_names_str)";
+    $entries = [];
+    $feed_names_used = [];
+    $total_kg = 0;
+    foreach ($posting['rows'] as $u) {
+        $op_description = "Feed: " . $u['item_name'] . " (" . $u['qty'] . "kg)";
+        $insertTransStmt->execute([$u['item_id'], $u['animal_id'], $trans_date, $u['qty'], $u['cost'], $remarks, $batch_id, $posting['txn_id'], $u['location_id']]);
+        if ($u['cost'] > 0) {
+            $opCostStmt->execute([$u['animal_id'], $u['cost'], $op_description, $trans_date]);
+        }
+        $entries[] = ['animal_id' => $u['animal_id'], 'date' => $trans_date, 'type' => 'feed', 'amount' => $u['cost'],
+            'txn_id' => $posting['txn_id'], 'source_table' => 'feed_transactions', 'source_id' => $batch_id, 'notes' => $op_description];
+        $feed_names_used[$u['item_name']] = true;
+        $total_kg += $u['qty'];
+    }
+    FarmBooks::addBookEntries($conn, $entries);
 
     // 6. Audit Log
-    if ($total_deducted_overall > 0) {
-        $feed_list_str = implode(', ', $feed_names_used);
-        $audit_msg = "Bulk Feeding (Batch: $batch_id) for Pens: '$pen_names_str'. Feeds applied: [$feed_list_str]. Fed $animal_count animals. Total Inventory Deducted: $total_deducted_overall kg.";
-        
-        $audit = $conn->prepare("INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, 'BULK_FEED', 'FEED_TRANSACTIONS', ?, ?)");
-        $audit->execute([$user_id, $username, $audit_msg, $ip]);
-    } else {
-        throw new Exception("No valid feed quantities were processed.");
-    }
+    $feed_list_str = implode(', ', array_keys($feed_names_used));
+    $audit_msg = "Bulk Feeding (Batch: $batch_id) for Pens: '$pen_names_str'. Feeds applied: [$feed_list_str]. Fed $animal_count animals. "
+               . "Total Inventory Deducted: $total_kg kg. Cost: " . number_format($posting['total'], 2) . " ({$posting['txn_no']}).";
+    $audit = $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, 'BULK_FEED', 'FEED_TRANSACTIONS', ?, ?)");
+    $audit->execute([$user_id, $username, $audit_msg, $ip]);
 
     $conn->commit();
-    echo json_encode(['success' => true, 'message' => "Successfully fed $animal_count animals! Total: $total_deducted_overall kg distributed."]);
+    echo json_encode(['success' => true, 'message' => "Successfully fed $animal_count animals! Total: $total_kg kg distributed."]);
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     if ($conn->inTransaction()) $conn->rollBack();
-    echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    if ($posting) {
+        FarmBooks::undoQuietly([$posting['txn_id']], $e->getMessage());
+    }
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] addFeedTransaction: ' . $e->getMessage());
+    }
+    echo json_encode(['success' => false, 'message' => $e instanceof PDOException ? 'A database error occurred.' : $e->getMessage()]);
 }
-?>

@@ -1,11 +1,13 @@
 <?php
 // ../process/editCheckup.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 header('Content-Type: application/json');
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['check_ups']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -14,7 +16,7 @@ $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     
-    $checkup_id = $_POST['checkup_id'] ?? null;
+    $checkup_id = (int)($_POST['checkup_id'] ?? 0); // int: also used to build the "Checkup Cost (ID: n)" ledger key
     $animal_id = $_POST['animal_id'] ?? null;
     $vet_name = trim($_POST['vet_name'] ?? '');
     
@@ -44,8 +46,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $sqlFetch = "SELECT c.ANIMAL_ID, c.VET_NAME, c.REMARKS, c.COST,
                             c.CHECKUP_DATE,
                             a.TAG_NO
-                      FROM CHECK_UPS c
-                      LEFT JOIN ANIMAL_RECORDS a ON c.ANIMAL_ID = a.ANIMAL_ID
+                      FROM check_ups c
+                      LEFT JOIN animal_records a ON c.ANIMAL_ID = a.ANIMAL_ID
                       WHERE c.CHECK_UP_ID = :id FOR UPDATE";
         
         $fetch_stmt = $conn->prepare($sqlFetch);
@@ -81,7 +83,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         if ($old_remarks !== $remarks) $changes[] = "Remarks updated";
 
         if ($original['ANIMAL_ID'] != $animal_id) {
-            $sqlTag = "SELECT TAG_NO FROM ANIMAL_RECORDS WHERE ANIMAL_ID = :aid";
+            $sqlTag = "SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = :aid";
             $tag_stmt = $conn->prepare($sqlTag);
             $tag_stmt->execute([':aid' => $animal_id]);
             $new_tag_row = $tag_stmt->fetch(PDO::FETCH_ASSOC);
@@ -97,7 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         }
 
         // 3. Update CHECK_UPS Record
-        $sqlUpdate = "UPDATE CHECK_UPS SET 
+        $sqlUpdate = "UPDATE check_ups SET 
                       ANIMAL_ID = :aid, 
                       VET_NAME = :vet, 
                       CHECKUP_DATE = :cdate, 
@@ -152,7 +154,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         // 5. Audit Log
         $logDetails = "Updated Check-up (ID: $checkup_id). " . implode("; ", $changes);
         
-        $sqlLog = "INSERT INTO AUDIT_LOGS 
+        $sqlLog = "INSERT INTO audit_logs 
                    (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                    VALUES 
                    (:user_id, :username, 'EDIT_CHECKUP', 'CHECK_UPS', :details, :ip)";

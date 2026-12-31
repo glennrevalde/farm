@@ -11,8 +11,8 @@ include '../config/Connection.php';
 
 include '../security/checkAccess.php';
 checkAccess('feed_consumption');
+include '../functions/getUsersLocation.php';
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // --- AJAX HANDLER ---
 if (isset($_GET['action'])) {
@@ -30,23 +30,23 @@ if (isset($_GET['action'])) {
 
     if ($action === 'get_buildings' && isset($_GET['location_id'])) {
         $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ?");
-        $stmt->execute([$_GET['location_id']]);
+        $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['location_id']]);
         $response = $stmt->fetchAll(PDO::FETCH_ASSOC);
         echo json_encode($response);
         exit;
     }
 
     if ($action === 'get_pens' && isset($_GET['building_id'])) {
-        $stmt = $conn->prepare("SELECT PEN_ID, PEN_NAME FROM pens WHERE BUILDING_ID = ?");
-        $stmt->execute([$_GET['building_id']]);
+        $stmt = $conn->prepare("SELECT p.PEN_ID, p.PEN_NAME FROM pens p JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?)");
+        $stmt->execute([(int)$_GET['building_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         $response = $stmt->fetchAll(PDO::FETCH_ASSOC);
         echo json_encode($response);
         exit;
     }
 
     if ($action === 'get_animals' && isset($_GET['pen_id'])) {
-        $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND CURRENT_STATUS = 'Active'");
-        $stmt->execute([$_GET['pen_id']]);
+        $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND CURRENT_STATUS = 'Active' AND (? = 1000 OR LOCATION_ID = ?)");
+        $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         $response = $stmt->fetchAll(PDO::FETCH_ASSOC);
         echo json_encode($response);
         exit;
@@ -57,18 +57,18 @@ if (isset($_GET['action'])) {
         $query = "SELECT 
                     ar.TAG_NO,
                     ft.TRANSACTION_DATE, 
-                    f.FEED_NAME, 
+                    COALESCE(f.name, 'Item no longer listed') AS FEED_NAME, 
                     ft.QUANTITY_KG, 
                     ft.TRANSACTION_COST, 
                     ft.REMARKS 
                   FROM feed_transactions ft
-                  JOIN feeds f ON ft.FEED_ID = f.FEED_ID
+                  LEFT JOIN items f ON f.id = ft.FEED_ID
                   JOIN animal_records ar ON ft.ANIMAL_ID = ar.ANIMAL_ID
-                  WHERE ar.PEN_ID = ?
+                  WHERE ar.PEN_ID = ? AND (? = 1000 OR ar.LOCATION_ID = ?)
                   ORDER BY ft.TRANSACTION_DATE DESC";
         
         $stmt = $conn->prepare($query);
-        $stmt->execute([$_GET['pen_id']]);
+        $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         
         $html = "";
         $total_cost = 0;
@@ -80,9 +80,9 @@ if (isset($_GET['action'])) {
                 $total_cost += $row['TRANSACTION_COST'];
                 
                 $html .= "<tr>
-                            <td data-label=\"Animal Tag\"><span class=\"tag-badge\"><i class=\"fa-solid fa-tag\"></i> {$row['TAG_NO']}</span></td>
+                            <td data-label=\"Animal Tag\"><span class=\"tag-badge\"><i class=\"fa-solid fa-tag\"></i> " . htmlspecialchars($row['TAG_NO'] ?? '') . "</span></td>
                             <td data-label=\"Date & Time\" class=\"td-date\">{$date}</td>
-                            <td data-label=\"Feed Name\" style=\"font-weight:700; color:#fff;\">{$row['FEED_NAME']}</td>
+                            <td data-label=\"Feed Name\" style=\"font-weight:700; color:#fff;\">" . htmlspecialchars($row['FEED_NAME'] ?? '') . "</td>
                             <td data-label=\"Qty Consumed\" class=\"td-mono\">{$row['QUANTITY_KG']} <span style=\"color:var(--text-muted);\">kg</span></td>
                             <td data-label=\"Cost\" class=\"td-cost\">₱ {$cost}</td>
                             <td data-label=\"Remarks\" style=\"color:var(--text-secondary); font-size:0.85rem;\">" . htmlspecialchars($row['REMARKS'] ?? '-') . "</td>
@@ -100,17 +100,17 @@ if (isset($_GET['action'])) {
     if ($action === 'get_history' && isset($_GET['animal_id'])) {
         $query = "SELECT 
                     ft.TRANSACTION_DATE, 
-                    f.FEED_NAME, 
+                    COALESCE(f.name, 'Item no longer listed') AS FEED_NAME, 
                     ft.QUANTITY_KG, 
                     ft.TRANSACTION_COST, 
                     ft.REMARKS 
                   FROM feed_transactions ft
-                  JOIN feeds f ON ft.FEED_ID = f.FEED_ID
-                  WHERE ft.ANIMAL_ID = ?
+                  LEFT JOIN items f ON f.id = ft.FEED_ID
+                  WHERE ft.ANIMAL_ID = ? AND (? = 1000 OR EXISTS (SELECT 1 FROM animal_records ar WHERE ar.ANIMAL_ID = ft.ANIMAL_ID AND ar.LOCATION_ID = ?))
                   ORDER BY ft.TRANSACTION_DATE DESC";
         
         $stmt = $conn->prepare($query);
-        $stmt->execute([$_GET['animal_id']]);
+        $stmt->execute([(int)$_GET['animal_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         
         $html = "";
         $total_cost = 0;
@@ -123,7 +123,7 @@ if (isset($_GET['action'])) {
                 
                 $html .= "<tr>
                             <td data-label=\"Date & Time\" class=\"td-date\">{$date}</td>
-                            <td data-label=\"Feed Name\" style=\"font-weight:700; color:#fff;\">{$row['FEED_NAME']}</td>
+                            <td data-label=\"Feed Name\" style=\"font-weight:700; color:#fff;\">" . htmlspecialchars($row['FEED_NAME'] ?? '') . "</td>
                             <td data-label=\"Qty Consumed\" class=\"td-mono\">{$row['QUANTITY_KG']} <span style=\"color:var(--text-muted);\">kg</span></td>
                             <td data-label=\"Cost\" class=\"td-cost\">₱ {$cost}</td>
                             <td data-label=\"Remarks\" style=\"color:var(--text-secondary); font-size:0.85rem;\">" . htmlspecialchars($row['REMARKS'] ?? '-') . "</td>
@@ -144,7 +144,8 @@ if (isset($_GET['action'])) {
 }
 
 // Fetch Initial Locations
-$locations = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations");
+$locations = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE (? = 1000 OR LOCATION_ID = ?)");
+$locations->execute([(int)$USER_LOCATION_, (int)$USER_LOCATION_]);
 ?>
 
 <!DOCTYPE html>

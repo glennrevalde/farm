@@ -6,9 +6,9 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('edit_bio_info');
 include '../security/checkRole.php';    
+include '../functions/getUsersLocation.php';
 include '../common/navbar.php';
 
-include '../common/chat_support.php';
 
 // --- AJAX HANDLER ---
 if (isset($_GET['action'])) {
@@ -19,12 +19,12 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings') {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['loc_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)($_GET['loc_id'] ?? 0)]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_pens') {
-            $stmt = $conn->prepare("SELECT PEN_ID, PEN_NAME FROM pens WHERE BUILDING_ID = ? ORDER BY PEN_NAME");
-            $stmt->execute([$_GET['bld_id']]);
+            $stmt = $conn->prepare("SELECT p.PEN_ID, p.PEN_NAME FROM pens p JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?) ORDER BY p.PEN_NAME");
+            $stmt->execute([(int)($_GET['bld_id'] ?? 0), (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_animals_editable') {
@@ -37,9 +37,10 @@ if (isset($_GET['action'])) {
                 LEFT JOIN breeds b ON a.BREED_ID = b.BREED_ID
                 LEFT JOIN animal_classifications ac ON a.CLASS_ID = ac.CLASS_ID
                 WHERE a.PEN_ID = ? AND a.IS_ACTIVE = 1
+                  AND (? = 1000 OR a.LOCATION_ID = ?)
                 ORDER BY a.TAG_NO
             ");
-            $animalsStmt->execute([$_GET['pen_id']]);
+            $animalsStmt->execute([(int)($_GET['pen_id'] ?? 0), (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             $animals = $animalsStmt->fetchAll(PDO::FETCH_ASSOC);
 
             echo json_encode(['animals' => $animals]); 
@@ -52,7 +53,13 @@ if (isset($_GET['action'])) {
 }
 
 // PRE-FETCH FOR DROPDOWNS
-$locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fetchAll(PDO::FETCH_ASSOC);
+if ($USER_LOCATION_ != 1000) {
+    $stmtLoc = $conn->prepare("SELECT * FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME");
+    $stmtLoc->execute([$USER_LOCATION_]);
+    $locations = $stmtLoc->fetchAll(PDO::FETCH_ASSOC);
+} else {
+    $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fetchAll(PDO::FETCH_ASSOC);
+}
 $types = $conn->query("SELECT * FROM animal_type ORDER BY ANIMAL_TYPE_NAME")->fetchAll(PDO::FETCH_ASSOC);
 $allBreeds = $conn->query("SELECT BREED_ID, BREED_NAME, ANIMAL_TYPE_ID FROM breeds ORDER BY BREED_NAME")->fetchAll(PDO::FETCH_ASSOC);
 ?>
@@ -521,7 +528,7 @@ $allBreeds = $conn->query("SELECT BREED_ID, BREED_NAME, ANIMAL_TYPE_ID FROM bree
 
     async function submitBulkEdit(e) {
         e.preventDefault();
-        if (!confirm("💾 Confirm batch update for these records?")) return;
+        if (!confirm("Confirm batch update for these records?")) return;
 
         const btn = document.querySelector('.btn-save-all');
         const originalText = btn.innerHTML;

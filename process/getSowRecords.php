@@ -1,5 +1,7 @@
 <?php
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['sow_cards']);
 header('Content-Type: application/json');
 
 if(!isset($_GET['id'])) { echo json_encode([]); exit; }

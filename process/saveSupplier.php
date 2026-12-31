@@ -1,123 +1,53 @@
 <?php
 // process/saveSupplier.php
+//
+// Adds or edits a supplier. Suppliers are the vendors of the farm's books (Accounting > Vendor Center), so a
+// supplier saved here is the one picked on bills, checks and animal purchases.
 header('Content-Type: application/json');
-
-// Ensure no output is generated before the JSON response
 ob_start();
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['suppliers']);
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-
-// Clear any accidental output/whitespace from included files
+if (session_status() === PHP_SESSION_NONE) session_start();
 ob_end_clean();
-
-// 1. Security & Validation
-if (!isset($_SESSION['user'])) {
-    echo json_encode(['success' => false, 'message' => 'Unauthorized access. Please log in.']);
-    exit;
-}
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     echo json_encode(['success' => false, 'message' => 'Invalid request method.']);
     exit;
 }
 
-// --- AUDIT LOG CONTEXT ---
-$user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : 1; 
+$user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : 1;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
 $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
-// 2. Fetch input data safely
-$supplier_id    = $_POST['supplier_id'] ?? '';
-$supplier_name  = trim($_POST['supplier_name'] ?? '');
-$contact_person = trim($_POST['contact_person'] ?? '');
-$contact_number = trim($_POST['contact_number'] ?? '');
-$email          = trim($_POST['email'] ?? '');
-$address        = trim($_POST['address'] ?? '');
-$status         = $_POST['status'] ?? 'Active';
-
-// Basic Validation
-if (empty($supplier_name)) {
+$supplier_id   = (int)($_POST['supplier_id'] ?? 0);
+$supplier_name = trim((string)($_POST['supplier_name'] ?? ''));
+if ($supplier_name === '') {
     echo json_encode(['success' => false, 'message' => 'Company / Supplier Name is required.']);
     exit;
 }
 
 try {
-    // Start Transaction
-    $conn->beginTransaction();
+    $id = FarmBooks::saveName('supplier', [
+        'name'           => $supplier_name,
+        'contact_person' => $_POST['contact_person'] ?? '',
+        'phone'          => $_POST['contact_number'] ?? '',
+        'email'          => $_POST['email'] ?? '',
+        'address'        => $_POST['address'] ?? '',
+        'is_active'      => (($_POST['status'] ?? 'Active') === 'Active') ? 1 : 0,
+    ], $supplier_id ?: null);
 
-    if (empty($supplier_id)) {
-        // --- ADD NEW SUPPLIER ---
-        $sql = "INSERT INTO suppliers (SUPPLIER_NAME, CONTACT_PERSON, CONTACT_NUMBER, EMAIL, ADDRESS, STATUS, CREATED_AT) 
-                VALUES (?, ?, ?, ?, ?, ?, NOW())";
-        $stmt = $conn->prepare($sql);
-        $stmt->execute([
-            $supplier_name, 
-            $contact_person, 
-            $contact_number, 
-            $email, 
-            $address, 
-            $status
-        ]);
-        
-        $action_type = "ADD_SUPPLIER";
-        $action_details = "Added new supplier: $supplier_name.";
+    $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, ?, 'SUPPLIERS', ?, ?)")
+         ->execute([$user_id, $username, $supplier_id ? 'UPDATE_SUPPLIER' : 'ADD_SUPPLIER',
+                    ($supplier_id ? "Updated details for supplier ID: $id" : 'Added new supplier') . " ($supplier_name).", $ip_address]);
 
-    } else {
-        // --- UPDATE EXISTING SUPPLIER ---
-        $sql = "UPDATE suppliers 
-                SET SUPPLIER_NAME = ?, 
-                    CONTACT_PERSON = ?, 
-                    CONTACT_NUMBER = ?, 
-                    EMAIL = ?, 
-                    ADDRESS = ?, 
-                    STATUS = ?,
-                    UPDATED_AT = NOW()
-                WHERE SUPPLIER_ID = ?";
-        $stmt = $conn->prepare($sql);
-        $stmt->execute([
-            $supplier_name, 
-            $contact_person, 
-            $contact_number, 
-            $email, 
-            $address, 
-            $status, 
-            $supplier_id
-        ]);
-
-        $action_type = "UPDATE_SUPPLIER";
-        $action_details = "Updated details for supplier ID: $supplier_id ($supplier_name).";
+    echo json_encode(['success' => true, 'message' => $supplier_id ? 'Supplier updated successfully.' : 'Supplier added successfully.']);
+} catch (Throwable $e) {
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] saveSupplier: ' . $e->getMessage());
     }
-
-    // 3. Record Audit Log
-    $audit_sql = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
-                  VALUES (?, ?, ?, 'SUPPLIERS', ?, ?)";
-    $audit_stmt = $conn->prepare($audit_sql);
-    $audit_stmt->execute([$user_id, $username, $action_type, $action_details, $ip_address]);
-
-    // Commit Transaction
-    $conn->commit();
-
-    echo json_encode([
-        'success' => true, 
-        'message' => empty($supplier_id) ? "Supplier added successfully." : "Supplier updated successfully."
-    ]);
-
-} catch (Exception $e) {
-    // Rollback on Error
-    if ($conn->inTransaction()) {
-        $conn->rollBack();
-    }
-    
-    // Log the actual error to your PHP error log for debugging
-    error_log("Supplier Save Error: " . $e->getMessage());
-    
-    echo json_encode([
-        'success' => false, 
-        'message' => 'Database error occurred: ' . $e->getMessage()
-    ]);
+    echo json_encode(['success' => false, 'message' => $e instanceof PDOException ? 'A database error occurred.' : $e->getMessage()]);
 }
-?>

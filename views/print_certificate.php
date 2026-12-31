@@ -221,7 +221,7 @@ $manager_name = "Glenn R. Tajanlangit";
 <body>
 
     <div class="no-print" style="position: fixed; top: 20px; right: 20px;">
-        <button onclick="window.print()" style="padding: 15px 30px; background: #3b82f6; color: white; border: none; font-size: 1.2rem; cursor: pointer; border-radius: 8px; font-weight: bold;">🖨️ Print Certificate</button>
+        <button onclick="window.print()" style="padding: 15px 30px; background: #3b82f6; color: white; border: none; font-size: 1.2rem; cursor: pointer; border-radius: 8px; font-weight: bold;">Print Certificate</button>
     </div>
 
     <div class="page">

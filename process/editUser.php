@@ -1,9 +1,11 @@
 <?php
-session_start(); // 1. Start Session
+if (session_status() === PHP_SESSION_NONE) session_start(); // 1. Start Session
 header('Content-Type: application/json');
 error_reporting(0);
 ini_set('display_errors', 0);
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['manage_accounts']);
 
 // Get Current User Info (The user performing the action)
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -11,9 +13,9 @@ $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
 $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $id = $_POST['user_id'] ?? null;
-    $name = $_POST['full_name'] ?? null;
-    $email = $_POST['email'] ?? null;
+    $id = (int)($_POST['user_id'] ?? 0);
+    $name = trim((string)($_POST['full_name'] ?? ''));
+    $email = trim((string)($_POST['email'] ?? ''));
 
     if (!$id || !$name || !$email) {
         echo json_encode(['success' => false, 'message' => '  Missing fields (ID, Name, or Email).']);
@@ -32,7 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // 1. Get Original Data (For Audit Log Comparison)
         // Using FOR UPDATE to lock the row
-        $original_sql = "SELECT FULL_NAME, EMAIL FROM USERS WHERE USER_ID = :id FOR UPDATE";
+        $original_sql = "SELECT FULL_NAME, EMAIL FROM users WHERE USER_ID = :id FOR UPDATE";
         $original_stmt = $conn->prepare($original_sql);
         $original_stmt->execute([':id' => $id]);
         
@@ -45,9 +47,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $original_name = $original_row['FULL_NAME'];
         $original_email = $original_row['EMAIL'];
 
+        // The email links this farm account to the user's portal sign-in (and is synced from the
+        // portal profile). Changing it here would detach the account or attach it to someone else.
+        if (strcasecmp($email, $original_email) !== 0) {
+            throw new Exception('The email address is the portal sign-in of this user and can only be changed by the user from the portal profile.');
+        }
+        $email = $original_email;
+
         // 2. Perform UPDATE
         // Note: Replaced SYSDATE with NOW()
-        $sql = "UPDATE USERS SET 
+        $sql = "UPDATE users SET 
                 FULL_NAME = :name, 
                 EMAIL = :email,
                 DATE_UPDATED = NOW() 
@@ -67,7 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // 3. INSERT AUDIT LOG
         $logDetails = "Edited User (ID: $id). Name: $original_name -> $name. Email: $original_email -> $email.";
         
-        $log_sql = "INSERT INTO AUDIT_LOGS 
+        $log_sql = "INSERT INTO audit_logs 
                     (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                     VALUES 
                     (:user_id, :username, 'EDIT_USER', 'USERS', :details, :ip)";

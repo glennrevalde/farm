@@ -6,9 +6,9 @@ $page = "analytics";
 include '../config/Connection.php';
 
 include '../security/checkAccess.php';
-checkAccess('vaccine_analytics');
+checkAccess('vaccines_analytics');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
@@ -23,13 +23,14 @@ try {
                   FROM vaccination_records";
     $usage = $conn->query($usage_sql)->fetch(PDO::FETCH_ASSOC);
 
-    // Inventory Totals (From vaccines table)
-    $inv_sql = "SELECT 
-                    COUNT(*) as active_vaccines,
-                    COALESCE(SUM(TOTAL_COST), 0) as inventory_value,
-                    SUM(CASE WHEN TOTAL_STOCK < 50 THEN 1 ELSE 0 END) as low_stock_count
-                FROM vaccines";
-    $inv = $conn->query($inv_sql)->fetch(PDO::FETCH_ASSOC);
+    // Inventory totals (inventory of the books)
+    $inv_rows = farm_stock_report($conn, 'vaccination', ['by_location' => false]);
+    $inv_qty = array_sum(array_column($inv_rows, 'TOTAL_STOCK'));
+    $inv = [
+        'active_vaccines' => count($inv_rows),
+        'inventory_value' => array_sum(array_column($inv_rows, 'TOTAL_COST')),
+        'low_stock_count' => count(array_filter($inv_rows, fn($r) => $r['TOTAL_STOCK'] < 50)),
+    ];
 
     // --- 2. CHART: SPENDING TREND (Line) ---
     $trend_sql = "SELECT 
@@ -43,22 +44,20 @@ try {
 
     // --- 3. CHART: TOP VACCINES BY USAGE (Bar) ---
     $top_vacs_sql = "SELECT 
-                        v.SUPPLY_NAME, 
+                        COALESCE(v.name, 'Item no longer listed') AS SUPPLY_NAME, 
                         COUNT(vr.VACCINATION_ID) as usage_count
                      FROM vaccination_records vr
-                     LEFT JOIN vaccines v ON vr.ITEM_ID = v.SUPPLY_ID
-                     GROUP BY v.SUPPLY_NAME
+                     LEFT JOIN items v ON v.id = vr.ITEM_ID
+                     GROUP BY v.id, v.name
                      ORDER BY usage_count DESC
                      LIMIT 5";
     $top_vacs = $conn->query($top_vacs_sql)->fetchAll(PDO::FETCH_ASSOC);
 
     // --- 4. CHART: INVENTORY VALUE DISTRIBUTION (Pie) ---
-    $stock_val_sql = "SELECT SUPPLY_NAME, TOTAL_COST 
-                      FROM vaccines 
-                      WHERE TOTAL_COST > 0
-                      ORDER BY TOTAL_COST DESC 
-                      LIMIT 5";
-    $stock_val = $conn->query($stock_val_sql)->fetchAll(PDO::FETCH_ASSOC);
+    $stock_val = array_values(array_filter(array_map(fn($r) => ['SUPPLY_NAME' => $r['ITEM_NAME'], 'TOTAL_COST' => $r['TOTAL_COST']],
+        farm_stock_report($conn, 'vaccination', ['by_location' => false])), fn($r) => $r['TOTAL_COST'] > 0));
+    usort($stock_val, fn($a, $b) => $b['TOTAL_COST'] <=> $a['TOTAL_COST']);
+    $stock_val = array_slice($stock_val, 0, 5);
 
     // --- 5. CHART: MOST VACCINATED ANIMALS (Horizontal Bar) ---
     $top_animal_sql = "SELECT 
@@ -246,7 +245,7 @@ try {
             <h1>Vaccination <span>Analytics</span></h1>
             <p>Immunization costs, coverage tracking, and inventory health overview.</p>
         </div>
-        <a href="vaccination_report.php" class="btn-view"><i class="fa-solid fa-file-invoice"></i> View Detailed Report</a>
+        <a href="vaccines_usage_report.php" class="btn-view"><i class="fa-solid fa-file-invoice"></i> View Detailed Report</a>
     </header>
 
     <div class="kpi-grid">
@@ -282,7 +281,7 @@ try {
                 <div class="kpi-title">Low Stock Alerts</div>
                 <div class="kpi-icon"><i class="fa-solid fa-triangle-exclamation"></i></div>
             </div>
-            <div class="kpi-value"><?= number_format($inv['low_stock_count']) ?></div>
+            <div class="kpi-value"><?= number_format((float)$inv['low_stock_count']) ?></div>
             <div class="kpi-sub">Items below 50 units</div>
         </div>
     </div>

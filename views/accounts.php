@@ -7,7 +7,6 @@ include '../security/checkAccess.php';
 checkAccess('manage_accounts');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // Filter Logic
 $filter_status = isset($_GET['status']) && $_GET['status'] == 'inactive' ? 0 : 1;
@@ -18,7 +17,7 @@ try {
     // Updated DATE_FORMAT to mm/dd/yyyy
     $sql = "SELECT USER_ID, FULL_NAME, EMAIL, USER_TYPE, IS_ACTIVE, 
             DATE_FORMAT(CREATED_AT, '%m/%d/%Y') AS JOIN_DATE
-            FROM USERS 
+            FROM users 
             WHERE IS_ACTIVE = :status 
             ORDER BY USER_ID DESC";
 
@@ -403,7 +402,7 @@ try {
                 </div>
                 <div class="form-group">
                     <label class="form-label">Email Address / Login</label>
-                    <input type="email" id="email" name="email" class="form-control" required>
+                    <input type="email" id="email" name="email" class="form-control" required readonly title="The login e-mail is managed in the portal profile">
                 </div>
             </form>
         </div>

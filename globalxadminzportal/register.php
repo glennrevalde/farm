@@ -1,10 +1,12 @@
 <?php
 // globalxadminzportal/register.php
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 if (isset($_SESSION['user_id'])) {
     // Already logged in — redirect based on role
-    $role = $_SESSION['role'] ?? 'employee';
-    header('Location: ' . (in_array($role, ['superadmin','owner'], true) ? 'farm_page.php' : 'my_farms.php'));
+    header('Location: ' . (((int)($_SESSION['is_global'] ?? 0) === 1) ? 'farm_page.php' : 'my_farms.php'));
     exit;
 }
 ?>
@@ -156,6 +158,7 @@ if (isset($_SESSION['user_id'])) {
             .form-panel { width:100%; padding:2.5rem 1.75rem; }
         }
     </style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
 </head>
 <body>
 
@@ -195,17 +198,17 @@ if (isset($_SESSION['user_id'])) {
             <div style="display:flex;gap:8px;margin-bottom:1.25rem;">
                 <button type="button" id="tab-admin" onclick="switchRegType('admin')"
                     style="flex:1;padding:.6rem .5rem;border-radius:8px;font-family:'Syne',sans-serif;font-size:.78rem;font-weight:700;cursor:pointer;transition:all .2s;border:1.5px solid var(--accent);background:rgba(52,211,153,.12);color:var(--accent);">
-                    🛡️ Super Admin
+                    Super Admin
                 </button>
                 <button type="button" id="tab-employee" onclick="switchRegType('employee')"
                     style="flex:1;padding:.6rem .5rem;border-radius:8px;font-family:'Syne',sans-serif;font-size:.78rem;font-weight:700;cursor:pointer;transition:all .2s;border:1.5px solid var(--border2);background:transparent;color:var(--muted);">
-                    🌾 Farm Employee
+                    Farm Employee
                 </button>
             </div>
 
             <!-- Admin info box -->
             <div id="role-admin" class="role-info">
-                <span class="role-info-icon">🛡️</span>
+                <span class="role-info-icon"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></span>
                 <div>
                     <div class="role-info-name">Super Admin</div>
                     <div class="role-info-desc">Full system access — manage farms, clients, and users. Requires approval by an existing Super Admin.</div>
@@ -214,7 +217,7 @@ if (isset($_SESSION['user_id'])) {
 
             <!-- Employee info box -->
             <div id="role-employee" class="role-info" style="display:none;border-color:rgba(96,165,250,.25);background:rgba(96,165,250,.05);">
-                <span class="role-info-icon">🌾</span>
+                <span class="role-info-icon"><i class="fa-solid fa-seedling" aria-hidden="true"></i></span>
                 <div>
                     <div class="role-info-name" style="color:#93c5fd;">Farm Employee</div>
                     <div class="role-info-desc">Enter the Farm Code provided by your farm owner to join their farm. Requires owner approval after registration.</div>
@@ -397,7 +400,7 @@ if (isset($_SESSION['user_id'])) {
                     farmKeyValid       = false;
                 }
             } catch (e) {
-                status.textContent = '⚠️ Could not verify. Check your connection.';
+                status.textContent = 'Could not verify. Check your connection.';
                 status.className   = 'farm-key-status error';
                 farmKeyValid       = false;
             }

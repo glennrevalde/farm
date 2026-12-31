@@ -10,7 +10,7 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('animal_weights');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+include '../functions/getUsersLocation.php';
 
 // =========================================================
 // AJAX HANDLER (Internal API)
@@ -23,7 +23,7 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings' && isset($_GET['loc_id'])) {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['loc_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['loc_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_pens' && isset($_GET['bldg_id'])) {
@@ -32,18 +32,20 @@ if (isset($_GET['action'])) {
                 SELECT p.PEN_ID, p.PEN_NAME,
                        (SELECT COUNT(*) FROM animal_records a WHERE a.PEN_ID = p.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold') as ANIMAL_COUNT
                 FROM pens p 
-                WHERE p.BUILDING_ID = ? 
+                JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID
+                WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?)
                 ORDER BY p.PEN_NAME ASC
             ");
-            $stmt->execute([$_GET['bldg_id']]);
+            $stmt->execute([(int)$_GET['bldg_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_animals' && isset($_GET['pen_id'])) {
             $sql = "SELECT ANIMAL_ID, TAG_NO, CLASS_ID, WEIGHT_AT_BIRTH, WEANING_WEIGHT, CURRENT_ACTUAL_WEIGHT, SEX, BIRTH_DATE 
                     FROM animal_records 
-                    WHERE PEN_ID = :pen_id AND IS_ACTIVE = 1 AND CURRENT_STATUS != 'Sold' ";
+                    WHERE PEN_ID = :pen_id AND IS_ACTIVE = 1 AND CURRENT_STATUS != 'Sold' 
+                      AND (:all_loc = 1000 OR LOCATION_ID = :user_loc) ";
             
-            $params = [':pen_id' => $_GET['pen_id']];
+            $params = [':pen_id' => (int)$_GET['pen_id'], ':all_loc' => (int)$USER_LOCATION_, ':user_loc' => (int)$USER_LOCATION_];
 
             if (!empty($_GET['date_from']) && !empty($_GET['date_to'])) {
                 $sql .= " AND DATE(BIRTH_DATE) BETWEEN :d_from AND :d_to ";
@@ -67,7 +69,13 @@ if (isset($_GET['action'])) {
     } catch (Exception $e) { echo json_encode([]); exit; }
 }
 
-$locs = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fetchAll(PDO::FETCH_ASSOC);
+if ($USER_LOCATION_ != 1000) {
+    $stmtLocs = $conn->prepare("SELECT * FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME");
+    $stmtLocs->execute([$USER_LOCATION_]);
+    $locs = $stmtLocs->fetchAll(PDO::FETCH_ASSOC);
+} else {
+    $locs = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fetchAll(PDO::FETCH_ASSOC);
+}
 ?>
 
 <!DOCTYPE html>
@@ -584,7 +592,7 @@ $locs = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fetchAll
                     } else { diffSpan.innerText = ''; }
                 } else {
                     diffSpan.className = `diff-tag diff-pos`;
-                    diffSpan.innerHTML = 'New <i class="fa-solid fa-sparkles"></i>';
+                    diffSpan.textContent = 'New';
                 }
             } else {
                 input.classList.remove('changed');

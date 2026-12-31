@@ -1,10 +1,12 @@
 <?php
 // ../process/addVeterinarian.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['veterinary']);
 
 
 // Get Admin Info for Audit Log
@@ -41,7 +43,7 @@ try {
 
     // 2. Insert New Veterinarian
     // Note: Removed RETURNING clause
-    $sqlInsert = "INSERT INTO VETERINARIANS (FULL_NAME, CONTACT_INFO) VALUES (:name, :contact)";
+    $sqlInsert = "INSERT INTO veterinarians (FULL_NAME, CONTACT_INFO) VALUES (:name, :contact)";
     
     $stmt = $conn->prepare($sqlInsert);
     
@@ -59,7 +61,7 @@ try {
 
     // 3. Log Audit
     $logDetails = "Added new Veterinarian: $fullName (ID: $new_vet_id)";
-    $sqlLog = "INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    $sqlLog = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                VALUES (:user_id, :username, 'ADD_VET', 'VETERINARIANS', :details, :ip)";
     
     $log_stmt = $conn->prepare($sqlLog);

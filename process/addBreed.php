@@ -1,9 +1,11 @@
 <?php
-session_start(); // 1. Start Session
+if (session_status() === PHP_SESSION_NONE) session_start(); // 1. Start Session
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['breed']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -37,7 +39,7 @@ try {
     $conn->beginTransaction();
 
     // 1. INSERT NEW BREED
-    $sqlInsert = "INSERT INTO BREEDS (BREED_NAME, ANIMAL_TYPE_ID) VALUES (:breed_name, :animal_type_id)";
+    $sqlInsert = "INSERT INTO breeds (BREED_NAME, ANIMAL_TYPE_ID) VALUES (:breed_name, :animal_type_id)";
     $stmt = $conn->prepare($sqlInsert);
     
     // Execute Insert
@@ -54,7 +56,7 @@ try {
 
     // 3. Get Animal Type Name for better logging
     $type_name = "Unknown Type";
-    $type_sql = "SELECT ANIMAL_TYPE_NAME FROM ANIMAL_TYPE WHERE ANIMAL_TYPE_ID = :id";
+    $type_sql = "SELECT ANIMAL_TYPE_NAME FROM animal_type WHERE ANIMAL_TYPE_ID = :id";
     $type_stmt = $conn->prepare($type_sql);
     $type_stmt->execute([':id' => $animal_type_id]);
     
@@ -65,7 +67,7 @@ try {
     // 4. INSERT AUDIT LOG
     $logDetails = "Added new Breed: $breed_name (Type: $type_name, ID: $new_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'ADD_BREED', 'BREEDS', :details, :ip)";

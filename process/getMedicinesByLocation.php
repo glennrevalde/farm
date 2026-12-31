@@ -1,30 +1,18 @@
 <?php
 // process/getMedicinesByLocation.php
+//
+// Medicines in stock at a farm location (inventory of the books), in the shape the farm pages use.
 error_reporting(0);
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireFarmMember();
 
-$location_id = $_GET['location_id'] ?? 0;
-
+header('Content-Type: application/json');
+$location_id = (int)($_GET['location_id'] ?? 0);
 if (!$location_id) {
     echo json_encode([]);
     exit;
 }
-
-try {
-    // Fetches medicines associated with the chosen location
-    $sql = "SELECT m.SUPPLY_ID, m.SUPPLY_NAME, m.TOTAL_STOCK, u.UNIT_ABBR, m.UNIT_ID 
-            FROM MEDICINES m 
-            LEFT JOIN UNITS u ON m.UNIT_ID = u.UNIT_ID 
-            WHERE m.LOCATION_ID = ? AND m.TOTAL_STOCK > 0
-            ORDER BY m.SUPPLY_NAME ASC";
-            
-    $stmt = $conn->prepare($sql);
-    $stmt->execute([$location_id]);
-    $medicines = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    header('Content-Type: application/json');
-    echo json_encode($medicines);
-
-} catch (Exception $e) {
-    echo json_encode([]);
-}
+echo json_encode(farm_stock_shape($conn, 'medication', $location_id,
+    ['item_id' => 'SUPPLY_ID', 'name' => 'SUPPLY_NAME', 'qty' => 'TOTAL_STOCK', 'unit' => 'UNIT_ABBR', 'unit_cost' => 'UNIT_COST']));

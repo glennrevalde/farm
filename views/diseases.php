@@ -1,7 +1,7 @@
 <?php
 // diseases.php
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', 0);
 
 $page = "admin_dashboard";
 include '../config/Connection.php';
@@ -9,7 +9,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('diseases');
 include '../common/navbar.php'; 
-include '../common/chat_support.php';
 
 $message = "";
 $error = "";
@@ -71,8 +70,10 @@ try {
     $query = "SELECT * FROM diseases";
     $params = [];
     if (!empty($search)) {
-        $query .= " WHERE DISEASE_NAME LIKE :s OR SYMPTOMS LIKE :s OR NOTES LIKE :s";
-        $params[':s'] = "%$search%";
+        $query .= " WHERE DISEASE_NAME LIKE :s1 OR SYMPTOMS LIKE :s2 OR NOTES LIKE :s3";
+        $params[':s1'] = "%$search%";
+        $params[':s2'] = "%$search%";
+        $params[':s3'] = "%$search%";
     }
     $query .= " ORDER BY DISEASE_ID DESC";
     $stmt = $conn->prepare($query);
@@ -305,7 +306,7 @@ try {
     </div>
 
     <?php if($message): ?> <div class="alert alert-success"><i class="fa-solid fa-circle-check me-2"></i> <?= $message ?></div> <?php endif; ?>
-    <?php if($error): ?> <div class="alert alert-error"><i class="fa-solid fa-circle-exclamation me-2"></i> <?= $error ?></div> <?php endif; ?>
+    <?php if($error): ?> <div class="alert alert-error"><i class="fa-solid fa-circle-exclamation me-2"></i> <?= htmlspecialchars($error) ?></div> <?php endif; ?>
 
     <div class="search-wrapper">
         <form method="GET" action="diseases.php" class="search-container">

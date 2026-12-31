@@ -8,7 +8,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('medication_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 
 // --- 1. GET FILTER INPUTS ---
@@ -20,8 +19,8 @@ try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     // --- 2. BUILD SQL QUERY ---
-    // Joins: 
-    // - ITEMS (to get Medicine Name from ITEM_ID)
+    // Joins:
+    // - ITEMS (the medicine: an inventory item of the books)
     // - ANIMAL_RECORDS (to get Tag No from ANIMAL_ID)
     $sql = "SELECT 
             tt.TT_ID,
@@ -31,11 +30,11 @@ try {
             tt.TOTAL_COST,
             DATE_FORMAT(tt.TRANSACTION_DATE, '%Y-%m-%d') as TREAT_DATE,
             DATE_FORMAT(tt.CREATED_AT, '%Y-%m-%d %H:%i') as LOG_DATE,
-            i.ITEM_NAME,
-            i.UNIT_ID, 
+            i.name AS ITEM_NAME,
+            i.unit AS UNIT_NAME,
             ar.TAG_NO
         FROM treatment_transactions tt
-        LEFT JOIN items i ON tt.ITEM_ID = i.ITEM_ID
+        LEFT JOIN items i ON i.id = tt.ITEM_ID
         LEFT JOIN animal_records ar ON tt.ANIMAL_ID = ar.ANIMAL_ID
         WHERE 1=1";
 
@@ -51,7 +50,7 @@ try {
     // Filter: Search (CASE INSENSITIVE)
     if ($search_term) {
         $search_pattern = "%" . strtolower($search_term) . "%";
-        $sql .= " AND (LOWER(ar.TAG_NO) LIKE :search1 OR LOWER(i.ITEM_NAME) LIKE :search2 OR LOWER(tt.REMARKS) LIKE :search3)";
+        $sql .= " AND (LOWER(ar.TAG_NO) LIKE :search1 OR LOWER(i.name) LIKE :search2 OR LOWER(tt.REMARKS) LIKE :search3)";
         $params[':search1'] = $search_pattern;
         $params[':search2'] = $search_pattern;
         $params[':search3'] = $search_pattern;
@@ -75,6 +74,9 @@ try {
 
 } catch (Exception $e) {
     $treatments = [];
+    $total_cost = 0;
+    $total_treatments = 0;
+    $total_qty_used = 0;
     error_log($e->getMessage());
 }
 ?>

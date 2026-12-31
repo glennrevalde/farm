@@ -1,6 +1,8 @@
 <?php
 // views/print_batch_sales_receipt.php
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['sell_animals', 'group_sell_animals', 'animal_sales_report']);
 
 if (!isset($_GET['batch_id'])) {
     die("Batch ID required");
@@ -171,7 +173,7 @@ $total_weight = array_sum(array_column($sales, 'weight_at_sale'));
     </div>
 </div>
 
-<button id="printBtn" class="print-btn" onclick="window.print()">🖨️ Print Receipt</button>
+<button id="printBtn" class="print-btn" onclick="window.print()">Print Receipt</button>
 
 <script>
     window.onload = function() { 

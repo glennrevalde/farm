@@ -1,7 +1,9 @@
 <?php
 // process/updateAcquisitionCost.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 header('Content-Type: application/json');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -31,7 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         echo json_encode(['success' => true, 'message' => "Successfully updated the acquisition cost to ₱" . number_format($amount, 2) . " for $count animal(s)."]);
 
     } catch(PDOException $e) {
-        $conn->rollBack();
+        if ($conn->inTransaction()) $conn->rollBack();
         echo json_encode(['success' => false, 'message' => 'Database Error: ' . $e->getMessage()]);
     }
 } else {

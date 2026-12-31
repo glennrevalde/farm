@@ -1,10 +1,12 @@
 <?php
 // ../process/updatePen.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['pen']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -39,12 +41,23 @@ try {
         throw new Exception("Database connection failed.");
     }
 
+    // --- BACKEND VALIDATION: Check for Duplicate (excluding current ID) ---
+    $check_sql = "SELECT COUNT(*) FROM pens WHERE LOWER(PEN_NAME) = LOWER(:pen_name) AND BUILDING_ID = :building_id AND PEN_ID != :pen_id";
+    $check_stmt = $conn->prepare($check_sql);
+    $check_stmt->execute([':pen_name' => $pen_name, ':building_id' => $building_id, ':pen_id' => $pen_id]);
+    
+    if ($check_stmt->fetchColumn() > 0) {
+        header("Location: $redirect_page?status=error&msg=" . urlencode("Validation Error: Pen '$pen_name' already exists in this building."));
+        exit;
+    }
+    // ----------------------------------------------------------------------
+
     // Start Transaction
     $conn->beginTransaction();
 
     // 1. UPDATE PEN
     // Note: Replaced SYSTIMESTAMP with NOW()
-    $sqlUpdate = "UPDATE PENS SET
+    $sqlUpdate = "UPDATE pens SET
                     PEN_NAME = :pen_name,
                     BUILDING_ID = :building_id,
                     UPDATED_AT = NOW() 
@@ -65,10 +78,8 @@ try {
     }
 
     // Check if any row was updated
-    // Note: In MySQL, if new values are identical to old values, rowCount() returns 0.
-    // We check if the ID exists to distinguish between "no changes" and "ID not found".
     if ($stmt->rowCount() == 0) {
-        $checkSql = "SELECT 1 FROM PENS WHERE PEN_ID = :id";
+        $checkSql = "SELECT 1 FROM pens WHERE PEN_ID = :id";
         $checkStmt = $conn->prepare($checkSql);
         $checkStmt->execute([':id' => $pen_id]);
         
@@ -79,7 +90,7 @@ try {
 
     // 2. Get Building Name for better logging
     $bldg_name = "Unknown Building";
-    $bldg_sql = "SELECT BUILDING_NAME FROM BUILDINGS WHERE BUILDING_ID = :bid";
+    $bldg_sql = "SELECT BUILDING_NAME FROM buildings WHERE BUILDING_ID = :bid";
     $bldg_stmt = $conn->prepare($bldg_sql);
     $bldg_stmt->execute([':bid' => $building_id]);
     
@@ -90,7 +101,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Updated Pen ID $pen_id: '$pen_name' (New Building: $bldg_name)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'UPDATE_PEN', 'PENS', :details, :ip)";
@@ -121,17 +132,14 @@ try {
     }
 
     $errorMsg = $e->getMessage();
-    $errorCode = $e->getCode(); // SQLSTATE
-    $errorInfo = $e->errorInfo; // [SQLSTATE, DriverCode, Message]
+    $errorCode = $e->getCode(); 
 
-    // Check for Duplicate Entry (MySQL Error 1062)
-    // Equivalent to ORA-00001
+    // Check for Duplicate Entry fallback
     if ($errorCode == '23000' && strpos($errorMsg, 'Duplicate entry') !== false) {
         $errorMsg = "Update failed: Pen name '$pen_name' already exists in this building.";
     } 
-    // Check for Foreign Key Constraint Failure (MySQL Error 1452)
-    // Equivalent to ORA-02291
-    elseif ($errorCode == '23000' && (strpos($errorMsg, 'foreign key constraint fails') !== false || (isset($errorInfo[1]) && $errorInfo[1] == 1452))) {
+    // Check for Foreign Key Constraint Failure
+    elseif ($errorCode == '23000' && (strpos($errorMsg, 'foreign key constraint fails') !== false || (isset($e->errorInfo[1]) && $e->errorInfo[1] == 1452))) {
         $errorMsg = "Update failed: Building ID $building_id does not exist. Please select a valid building.";
     }
 

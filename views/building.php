@@ -5,7 +5,9 @@ ini_set('display_errors', 0);
 
 $page="admin_dashboard";
 include '../config/Connection.php'; 
-
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['building']);
+include_once '../functions/getUsersLocation.php';
 // =========================================================
 // AJAX HANDLER: Get Building Pens & Stats
 // =========================================================
@@ -17,14 +19,15 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_building_pens') {
         
         $sql = "SELECT p.PEN_ID, p.PEN_NAME, 
                        COUNT(a.ANIMAL_ID) as ANIMAL_COUNT
-                FROM PENS p
+                FROM pens p
+                JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID
                 LEFT JOIN animal_records a ON p.PEN_ID = a.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold'
-                WHERE p.BUILDING_ID = ?
+                WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?)
                 GROUP BY p.PEN_ID, p.PEN_NAME
                 ORDER BY p.PEN_NAME ASC";
                 
         $stmt = $conn->prepare($sql);
-        $stmt->execute([$bldg_id]);
+        $stmt->execute([(int)$bldg_id, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         
         $pens = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -44,7 +47,9 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_building_pens') {
 include '../security/checkAccess.php';
 checkAccess('building');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+include_once '../functions/getUsersLocation.php';
+
+
 
 if($_SESSION['user']['USER_TYPE'] < 3) {
     echo "<script>alert('Access denied.'); window.location.href = 'admin_dashboard.php';</script>";
@@ -58,12 +63,13 @@ try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     $sql = "SELECT b.BUILDING_ID, b.BUILDING_NAME, b.LOCATION_ID, l.LOCATION_NAME,
-                   (SELECT COUNT(p.PEN_ID) FROM PENS p WHERE p.BUILDING_ID = b.BUILDING_ID) as PEN_COUNT
-            FROM BUILDINGS b
-            LEFT JOIN LOCATIONS l ON b.LOCATION_ID = l.LOCATION_ID";
+                   (SELECT COUNT(p.PEN_ID) FROM pens p WHERE p.BUILDING_ID = b.BUILDING_ID) as PEN_COUNT
+            FROM buildings b
+            LEFT JOIN locations l ON b.LOCATION_ID = l.LOCATION_ID
+            WHERE (? = 1000 OR b.LOCATION_ID = ?)";
     
     $stmt = $conn->prepare($sql);
-    $stmt->execute();
+    $stmt->execute([(int)$USER_LOCATION_, (int)$USER_LOCATION_]);
     $building_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // ====================================================================================
@@ -76,9 +82,9 @@ try {
     });
     // ====================================================================================
 
-    $sql = "SELECT LOCATION_ID, LOCATION_NAME, COMPLETE_ADDRESS FROM LOCATIONS ORDER BY LOCATION_ID ASC";
+    $sql = "SELECT LOCATION_ID, LOCATION_NAME, COMPLETE_ADDRESS FROM locations WHERE (? = 1000 OR LOCATION_ID = ?) ORDER BY LOCATION_ID ASC";
     $stmt = $conn->prepare($sql);
-    $stmt->execute();
+    $stmt->execute([(int)$USER_LOCATION_, (int)$USER_LOCATION_]);
     $location_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 } catch (Exception $e) {
@@ -595,7 +601,7 @@ try {
     document.addEventListener('DOMContentLoaded', function() {
         // Initialize Toasts from PHP redirect messages
         <?php if (!empty($msg)): ?>
-            showToast("<?= addslashes(urldecode($msg)) ?>", "<?= $status === 'success' ? 'success' : 'error' ?>");
+            showToast(<?= json_encode(htmlspecialchars(urldecode((string)$msg), ENT_QUOTES)) ?>, "<?= $status === 'success' ? 'success' : 'error' ?>");
             window.history.replaceState(null, null, window.location.pathname);
         <?php endif; ?>
 
@@ -721,8 +727,8 @@ try {
     function closeAddModal() { document.getElementById('addModal').classList.remove('show'); }
     function closeEditModal() { document.getElementById('editModal').classList.remove('show'); }
     function closeViewModal() { document.getElementById('viewModal').classList.remove('show'); }
-    function submitAddForm() { document.getElementById('addBuildingForm').submit(); }
-    function submitEditForm() { document.getElementById('editBuildingForm').submit(); }
+    function submitAddForm() { document.getElementById('add_building_location_select').disabled = false; document.getElementById('addBuildingForm').submit(); }
+    function submitEditForm() { document.getElementById('edit_building_location_select').disabled = false; document.getElementById('editBuildingForm').submit(); }
 
     // Close on outside click
     window.addEventListener('click', (e) => {

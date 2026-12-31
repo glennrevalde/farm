@@ -6,7 +6,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('audit_logs');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // Handle empty submissions by defaulting to the 30-day window
 $start_date = !empty($_GET['start_date']) ? $_GET['start_date'] : date('Y-m-d', strtotime('-30 days'));
@@ -23,7 +22,7 @@ try {
                 DATE_FORMAT(LOG_DATE, '%m/%d/%Y') as LOG_DATE_FMT,
                 DATE_FORMAT(LOG_DATE, '%h:%i:%s %p') as LOG_TIME_FMT,
                 DATE_FORMAT(LOG_DATE, '%m/%d/%Y %h:%i %p') as FULL_DATE_FMT 
-            FROM AUDIT_LOGS 
+            FROM audit_logs 
             WHERE LOG_DATE BETWEEN :start_dt AND :end_dt";
 
     $params = [

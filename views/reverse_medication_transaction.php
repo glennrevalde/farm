@@ -5,10 +5,11 @@ ini_set('display_errors', 0);
 $page = "transactions"; 
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 include '../security/checkAccess.php';
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $batches = [];
 $message = "";
@@ -19,16 +20,17 @@ try {
     // FETCH ALL BATCHES for the dropdown
     // We group by TRANSACTION_DATE to identify batches
     $sql = "SELECT 
-                tt.TRANSACTION_DATE,
+                COALESCE(tt.BATCH_ID, CONCAT('date:', tt.TRANSACTION_DATE)) AS BATCH_KEY,
+                MIN(tt.TRANSACTION_DATE) AS TRANSACTION_DATE,
                 MAX(tt.ADMINISTERED_BY) as ADMINISTERED_BY,
                 COUNT(tt.TT_ID) as record_count,
-                GROUP_CONCAT(DISTINCT m.SUPPLY_NAME SEPARATOR ', ') as medicines_used,
+                GROUP_CONCAT(DISTINCT m.name SEPARATOR ', ') as medicines_used,
                 SUM(tt.QUANTITY_USED) as total_qty,
                 SUM(tt.TOTAL_COST) as total_cost
             FROM treatment_transactions tt
-            LEFT JOIN medicines m ON tt.ITEM_ID = m.SUPPLY_ID
-            GROUP BY tt.TRANSACTION_DATE
-            ORDER BY tt.TRANSACTION_DATE DESC 
+            LEFT JOIN items m ON m.id = tt.ITEM_ID
+            GROUP BY BATCH_KEY
+            ORDER BY TRANSACTION_DATE DESC, BATCH_KEY DESC 
             LIMIT 100"; 
 
     $stmt = $conn->prepare($sql);
@@ -228,8 +230,8 @@ try {
                     <select id="batchSelect" class="form-select" onchange="handleBatchSelection()">
                         <option value="">-- Choose a Batch to Reverse --</option>
                         <?php foreach($batches as $b): ?>
-                            <option value="<?= htmlspecialchars($b['TRANSACTION_DATE']) ?>">
-                                <?= date('M d, Y - h:i A', strtotime($b['TRANSACTION_DATE'])) ?>
+                            <option value="<?= htmlspecialchars($b['BATCH_KEY']) ?>">
+                                <?= date('M d, Y - h:i A', strtotime($b['TRANSACTION_DATE'])) ?>, <?= (int)$b['record_count'] ?> record<?= (int)$b['record_count'] === 1 ? '' : 's' ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
@@ -302,7 +304,7 @@ try {
         }
 
         // Find data in JS array
-        const batch = batchData.find(b => String(b.TRANSACTION_DATE) === String(selectedDate));
+        const batch = batchData.find(b => String(b.BATCH_KEY) === String(selectedDate));
 
         if (batch) {
             // Format Date
@@ -334,7 +336,7 @@ try {
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Processing...';
 
         const fd = new FormData();
-        fd.append('batch_date', selectedDate);
+        fd.append('batch_key', selectedDate);
 
         fetch('../process/reverseMedicationTransaction.php', {
             method: 'POST',

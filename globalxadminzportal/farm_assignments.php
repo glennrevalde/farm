@@ -1,72 +1,90 @@
 <?php
 // globalxadminzportal/farm_assignments.php
+// Platform super admin page: assign people to farms.
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 if (!isset($_SESSION['user_id'])) { header('Location: login.php'); exit; }
+if ((int)($_SESSION['is_global'] ?? 0) !== 1) {
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' || isset($_GET['action'])) {
+        header('Content-Type: application/json');
+        echo json_encode(['success' => false, 'message' => 'Only platform super admins can manage farm assignments.']);
+        exit;
+    }
+    header('Location: my_farms.php');
+    exit;
+}
 
 require_once '../config/SadminConnection.php';
+require_once '../config/FarmConnection.php';
 
 // ========================================================================
 // INTERNAL AJAX HANDLERS
 // ========================================================================
 if (isset($_GET['action']) && $_GET['action'] === 'search_admin') {
-    @ob_end_clean();
+    while (ob_get_level() > 0) { @ob_end_clean(); }
     header('Content-Type: application/json');
-    $term = '%' . trim($_GET['term']) . '%';
+    $term = '%' . trim($_GET['term'] ?? '') . '%';
     try {
         $stmt = $conn->prepare("SELECT user_id, full_name, email, phone_no FROM users WHERE full_name LIKE ? OR email LIKE ? OR phone_no LIKE ? LIMIT 5");
         $stmt->execute([$term, $term, $term]);
         echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
-    } catch(Exception $e) { echo json_encode([]); }
+    } catch (Exception $e) { echo json_encode([]); }
     exit;
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
-    @ob_end_clean();
+    while (ob_get_level() > 0) { @ob_end_clean(); }
     header('Content-Type: application/json');
 
     try {
         if ($_POST['action'] === 'assign_user') {
-            $farm_id = (int)$_POST['farm_id'];
-            $name    = trim($_POST['full_name']);
-            $email   = trim($_POST['email']);
-            $phone   = trim($_POST['phone_no']);
+            $farm_id = (int)($_POST['farm_id'] ?? 0);
+            $name    = trim($_POST['full_name'] ?? '');
+            $email   = trim($_POST['email'] ?? '');
+            $phone   = trim($_POST['phone_no'] ?? '');
 
-            if (!$farm_id || empty($name) || empty($email)) {
+            if (!$farm_id || $name === '' || $email === '') {
                 throw new Exception("Farm, Name, and Email are required.");
             }
+            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                throw new Exception("Please enter a valid email address.");
+            }
+
+            // The farm database must be reachable before anything is written
+            $farmPdo = getFarmConnection($farm_id);
 
             $conn->beginTransaction();
 
-            $user_id = null;
             $new_password_plain = null;
-
-            // Check if user already exists
-            $check = $conn->prepare("SELECT user_id FROM users WHERE email = ?");
+            $check = $conn->prepare("SELECT user_id, full_name, email, password, phone_no, status FROM users WHERE email = ?");
             $check->execute([$email]);
-            $existing = $check->fetch(PDO::FETCH_ASSOC);
+            $centralUser = $check->fetch(PDO::FETCH_ASSOC);
 
-            if ($existing) {
-                $user_id = $existing['user_id'];
-            } else {
-                // Create new user
-                $new_password_plain = substr(str_shuffle('abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789'), 0, 8);
-                $hashed = password_hash($new_password_plain, PASSWORD_DEFAULT);
-
-                $stmtNew = $conn->prepare("INSERT INTO users (full_name, email, phone_no, password, role, status) VALUES (?, ?, ?, ?, 'employee', 1)");
-                $stmtNew->execute([$name, $email, $phone, $hashed]);
-                $user_id = $conn->lastInsertId();
-            }
-
-            // Assign to Farm
-            try {
-                $stmtAssign = $conn->prepare("INSERT INTO assigned_farms (user_id, farm_id) VALUES (?, ?)");
-                $stmtAssign->execute([$user_id, $farm_id]);
-            } catch (PDOException $e) {
-                if ($e->getCode() == 23000 || strpos($e->getMessage(), 'Duplicate entry') !== false) {
-                    throw new Exception("This user is already assigned to this farm.");
+            if (!$centralUser) {
+                $alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
+                $new_password_plain = '';
+                for ($i = 0; $i < 10; $i++) {
+                    $new_password_plain .= $alphabet[random_int(0, strlen($alphabet) - 1)];
                 }
-                throw $e;
+                $hashed = password_hash($new_password_plain, PASSWORD_DEFAULT);
+                $conn->prepare("INSERT INTO users (full_name, email, phone_no, password, role, status) VALUES (?, ?, ?, ?, 'employee', 1)")
+                     ->execute([$name, $email, $phone !== '' ? $phone : null, $hashed]);
+                $centralUser = [
+                    'user_id' => (int)$conn->lastInsertId(), 'full_name' => $name, 'email' => $email,
+                    'password' => $hashed, 'phone_no' => $phone, 'status' => 1,
+                ];
             }
+
+            $stmtAssign = $conn->prepare("INSERT IGNORE INTO assigned_farms (user_id, farm_id) VALUES (?, ?)");
+            $stmtAssign->execute([$centralUser['user_id'], $farm_id]);
+            if ($stmtAssign->rowCount() === 0) {
+                throw new Exception("This user is already assigned to this farm.");
+            }
+
+            // Matching account inside the farm database (Farm Employee, no permissions yet)
+            ensureTenantUser($farmPdo, $centralUser, 2, true, false);
 
             $conn->commit();
 
@@ -80,15 +98,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
 
         if ($_POST['action'] === 'remove_assignment') {
-            $assignment_id = (int)$_POST['assignment_id'];
+            $assignment_id = (int)($_POST['assignment_id'] ?? 0);
             $stmt = $conn->prepare("DELETE FROM assigned_farms WHERE assignment_id = ?");
             $stmt->execute([$assignment_id]);
             echo json_encode(['success' => true, 'message' => 'Assignment removed.']);
             exit;
         }
-    } catch (Exception $e) {
+
+        echo json_encode(['success' => false, 'message' => 'Unknown action.']);
+        exit;
+    } catch (Throwable $e) {
         if ($conn->inTransaction()) $conn->rollBack();
-        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+        // PDOException extends RuntimeException, so it has to be checked first (never show SQL errors)
+        if ($e instanceof PDOException) {
+            error_log('[FarmSystem] farm_assignments: ' . $e->getMessage());
+            $msg = 'A database error occurred.';
+        } else {
+            $msg = $e->getMessage();
+        }
+        echo json_encode(['success' => false, 'message' => $msg]);
         exit;
     }
 }
@@ -170,6 +198,7 @@ $full_name = $_SESSION['full_name'] ?? 'Admin';
         .success-box { display: none; background: rgba(59, 130, 246, 0.1); border-left: 4px solid var(--blue); padding: 1rem; border-radius: 8px; margin-top: 1rem; }
         .pass-text { font-family: 'DM Mono', monospace; font-size: 1.1rem; color: #fff; background: var(--bg); padding: 4px 10px; border-radius: 4px; font-weight: bold; letter-spacing: 1px;}
     </style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
 </head>
 <body>
 
@@ -236,7 +265,7 @@ $full_name = $_SESSION['full_name'] ?? 'Admin';
     <div class="modal-content">
         <div class="modal-header">
             <h2>Assign User to Farm</h2>
-            <button class="modal-close" onclick="closeModal()">✕</button>
+            <button class="modal-close" onclick="closeModal()" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         </div>
         <div class="modal-body">
             <form id="assignForm" onsubmit="submitAssignment(event)">
@@ -310,9 +339,9 @@ $full_name = $_SESSION['full_name'] ?? 'Admin';
                         const safeEmail = item.email ? item.email.replace(/'/g, "\\'") : '';
                         const safePhone = item.phone_no ? item.phone_no.replace(/'/g, "\\'") : '';
                         html += `
-                        <div class="ac-item" onclick="fillAdmin('${safeName}', '${safeEmail}', '${safePhone}')">
-                            <div class="ac-name">${item.full_name}</div>
-                            <div class="ac-email">${item.email}</div>
+                        <div class="ac-item" data-name="${fpEsc(item.full_name)}" data-email="${fpEsc(item.email)}" data-phone="${fpEsc(item.phone_no)}" onclick="fillAdmin(this.dataset.name, this.dataset.email, this.dataset.phone)">
+                            <div class="ac-name">${fpEsc(item.full_name)}</div>
+                            <div class="ac-email">${fpEsc(item.email)}</div>
                         </div>`;
                     });
                     dropdown.innerHTML = html;
@@ -393,6 +422,7 @@ $full_name = $_SESSION['full_name'] ?? 'Admin';
                 else alert("Error: " + data.message);
             });
     }
+    function fpEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 </script>
 </body>
 </html>

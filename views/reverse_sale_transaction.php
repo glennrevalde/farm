@@ -5,9 +5,10 @@ ini_set('display_errors', 0);
 $page = "transactions"; 
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 include '../security/checkAccess.php';
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $batches = [];
 $message = "";
@@ -22,7 +23,7 @@ try {
                 MAX(s.customer_name) as customer_name,
                 COUNT(s.sale_id) as record_count,
                 SUM(s.final_sale_price) as total_revenue
-            FROM ANIMAL_SALES s
+            FROM animal_sales s
             GROUP BY s.sale_date
             ORDER BY s.sale_date DESC 
             LIMIT 100"; 

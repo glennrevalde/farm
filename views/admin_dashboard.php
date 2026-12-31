@@ -6,7 +6,7 @@ $page = "admin_dashboard";
 include '../config/Connection.php';
 
 if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+    if (session_status() === PHP_SESSION_NONE) session_start();
 }
 
 include '../security/checkAccess.php';
@@ -19,11 +19,10 @@ if($_SESSION['user']['USER_TYPE'] == 1){
 
 include '../process/autoUpdateAnimalClasses.php';
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../common/upcoming_birth_modal.php';
 
 // Fetch active farm name from session (fallback to 'My Farm' if not set)
-$active_farm_name = $_SESSION['farm_name'] ?? 'My Farm';
+$active_farm_name = $_SESSION['active_farm']['farm_name'] ?? ($_SESSION['farm_name'] ?? 'My Farm');
 
 // Fetch quick counts
 $emp_count = 0;
@@ -32,7 +31,7 @@ $supplier_count = 0;
 try {
     $emp_count = $conn->query("SELECT COUNT(*) FROM employees WHERE STATUS = 'Active'")->fetchColumn();
     $role_count = $conn->query("SELECT COUNT(*) FROM farm_roles")->fetchColumn();
-    $supplier_count = $conn->query("SELECT COUNT(*) FROM suppliers WHERE STATUS = 'Active'")->fetchColumn(); 
+    $supplier_count = $conn->query("SELECT COUNT(*) FROM vendors WHERE is_active = 1")->fetchColumn();   // suppliers = vendors of the books
     $active_location = $conn->query("SELECT COUNT(*) FROM locations")->fetchColumn();
     $total_animals = $conn->query("SELECT COUNT(*) FROM animal_records WHERE IS_ACTIVE = 1")->fetchColumn();
     $total_buildings = $conn->query("SELECT COUNT(*) FROM buildings")->fetchColumn();    

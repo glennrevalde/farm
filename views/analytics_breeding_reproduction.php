@@ -6,9 +6,8 @@ $page = "analytics";
 include '../config/Connection.php';
 
 include '../security/checkAccess.php';
-checkAccess('breeding_reproduction_analaytics');
+checkAccess('breeding_reproduction_analytics');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
@@ -258,7 +257,7 @@ try {
                 <div class="kpi-title">Avg. Litter Size</div>
                 <div class="kpi-icon"><i class="fa-solid fa-chart-pie"></i></div>
             </div>
-            <div class="kpi-value"><?= number_format($kpi['avg_litter_size'], 1) ?></div>
+            <div class="kpi-value"><?= number_format((float)$kpi['avg_litter_size'], 1) ?></div>
             <div class="kpi-sub">Piglets per Sow</div>
         </div>
 

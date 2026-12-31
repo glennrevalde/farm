@@ -1,9 +1,11 @@
 <?php
-session_start(); // 1. Start Session
+if (session_status() === PHP_SESSION_NONE) session_start(); // 1. Start Session
 error_reporting(0);
 ini_set('display_errors', 0);
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['manage_accounts']);
 
 // Get Current User Info (The Admin performing the action)
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -13,11 +15,11 @@ $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 $response = ['success' => false, 'message' => ''];
 
 if ($_SERVER["REQUEST_METHOD"] === 'POST') {
-    $target_user_id = $_POST['user_id'] ?? null;
+    $target_user_id = (int)($_POST['user_id'] ?? 0);
     $new_role = $_POST['new_role'] ?? null;
 
     // Validate Input
-    if (!$target_user_id || !in_array($new_role, ['1', '2', '3', '4'])) {
+    if ($target_user_id <= 0 || !is_string($new_role) || !in_array($new_role, ['1', '2', '3', '4'], true)) {
         $response['message'] = 'Invalid data provided';
         echo json_encode($response);
         exit;
@@ -43,16 +45,32 @@ if ($_SERVER["REQUEST_METHOD"] === 'POST') {
         $conn->beginTransaction();
 
         // 1. Fetch Target User's Name (For the Log)
-        $user_sql = "SELECT FULL_NAME FROM USERS WHERE USER_ID = :id";
+        $user_sql = "SELECT FULL_NAME, USER_TYPE FROM users WHERE USER_ID = :id FOR UPDATE";
         $user_stmt = $conn->prepare($user_sql);
         $user_stmt->execute([':id' => $target_user_id]);
         $user_row = $user_stmt->fetch(PDO::FETCH_ASSOC);
-        
+
+        if (!$user_row) {
+            throw new Exception("Target user not found.");
+        }
         $target_user_name = $user_row['FULL_NAME'] ?? "Unknown User";
+
+        // Privilege guards (role of the admin read from the database, not the cached session)
+        $actor_stmt = $conn->prepare("SELECT USER_TYPE FROM users WHERE USER_ID = :id");
+        $actor_stmt->execute([':id' => (int)$user_id]);
+        $actor_role = (int)$actor_stmt->fetchColumn();
+        $current_role = (int)$user_row['USER_TYPE'];
+
+        if ($actor_role !== 4 && ((int)$new_role === 4 || $current_role === 4)) {
+            throw new Exception("Only a Super Admin can assign the Super Admin role or change the role of a Super Admin.");
+        }
+        if ($target_user_id === (int)$user_id && (int)$new_role > $current_role) {
+            throw new Exception("You cannot raise your own role.");
+        }
 
         // 2. Update User Role
         // Note: Replaced SYSDATE with NOW()
-        $sql = "UPDATE USERS SET USER_TYPE = :role, DATE_UPDATED = NOW() WHERE USER_ID = :id";
+        $sql = "UPDATE users SET USER_TYPE = :role, DATE_UPDATED = NOW() WHERE USER_ID = :id";
         $stmt = $conn->prepare($sql);
         $params = [
             ':role' => $new_role,
@@ -66,7 +84,7 @@ if ($_SERVER["REQUEST_METHOD"] === 'POST') {
         // 3. INSERT AUDIT LOG
         $logDetails = "Changed role of user '$target_user_name' (ID $target_user_id) to $role_label";
         
-        $log_sql = "INSERT INTO AUDIT_LOGS 
+        $log_sql = "INSERT INTO audit_logs 
                     (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                     VALUES 
                     (:user_id, :username, 'CHANGE_ROLE', 'USERS', :details, :ip)";

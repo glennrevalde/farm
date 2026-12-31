@@ -4,8 +4,10 @@ error_reporting(0);
 ini_set('display_errors', 0);
 header('Content-Type: application/json');
 
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_record']);
 include '../security/checkRole.php';
 
 $acting_user_id  = !empty($_SESSION['user']['USER_ID']) ? (int)$_SESSION['user']['USER_ID'] : null;
@@ -50,7 +52,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             CURRENT_STATUS, LOCATION_ID, BUILDING_ID, PEN_ID,
                             WEIGHT_AT_BIRTH, CURRENT_ACTUAL_WEIGHT, CURRENT_ESTIMATED_WEIGHT,
                             MOTHER_ID, FATHER_ID
-                     FROM Animal_Records WHERE ANIMAL_ID = :orig_id FOR UPDATE";
+                     FROM animal_records WHERE ANIMAL_ID = :orig_id FOR UPDATE";
         $fetch_stmt = $conn->prepare($sqlFetch);
         $fetch_stmt->execute([':orig_id' => $animal_id]);
         $original_row = $fetch_stmt->fetch(PDO::FETCH_ASSOC);
@@ -61,7 +63,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // 2. Duplicate Tag Check
-        $checkSql = "SELECT COUNT(*) AS CNT FROM Animal_Records WHERE TAG_NO = :check_tag AND ANIMAL_ID != :check_id";
+        $checkSql = "SELECT COUNT(*) AS CNT FROM animal_records WHERE TAG_NO = :check_tag AND ANIMAL_ID != :check_id";
         $checkStmt = $conn->prepare($checkSql);
         $checkStmt->execute([':check_tag' => $tag_no, ':check_id' => $animal_id]);
         if ($checkStmt->fetch(PDO::FETCH_ASSOC)['CNT'] > 0) {
@@ -70,7 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // 3. Update Main Record
-        $sql = "UPDATE Animal_Records SET 
+        $sql = "UPDATE animal_records SET 
                 TAG_NO = :tag, SEX = :sex, ANIMAL_TYPE_ID = :type_id, BREED_ID = :breed_id,
                 BIRTH_DATE = :bdate, CURRENT_STATUS = :status, LOCATION_ID = :loc_id,
                 BUILDING_ID = :bld_id, PEN_ID = :pen_id, 
@@ -95,7 +97,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Sync the sire/dam across the entire litter (matching mother & birthdate)
         if ($mother_id && $birth_date) {
             $syncSire = $conn->prepare("
-                UPDATE Animal_Records 
+                UPDATE animal_records 
                 SET FATHER_ID = :sync_father_id, UPDATED_AT = NOW() 
                 WHERE MOTHER_ID = :sync_mother_id 
                 AND DATE(BIRTH_DATE) = :sync_b_date 
@@ -111,17 +113,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         
         if ($father_id && $birth_date) {
             $syncDam = $conn->prepare("
-                UPDATE Animal_Records 
+                UPDATE animal_records 
                 SET MOTHER_ID = :sync_mother_id_2, UPDATED_AT = NOW() 
                 WHERE FATHER_ID = :sync_father_id_2 
                 AND DATE(BIRTH_DATE) = :sync_b_date_2 
                 AND ANIMAL_ID != :sync_curr_id_2
+                AND MOTHER_ID <=> :sync_orig_mother_id_2
             ");
             $syncDam->execute([
                 ':sync_mother_id_2' => $mother_id, 
                 ':sync_father_id_2' => $father_id,
                 ':sync_b_date_2'    => $birth_date,
-                ':sync_curr_id_2'   => $animal_id
+                ':sync_curr_id_2'   => $animal_id,
+                ':sync_orig_mother_id_2' => $original_row['MOTHER_ID']
             ]);
         }
         // ---------------------------------------------------------
@@ -162,7 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // 6. Save Audit Log
         $logDetails = "Updated Animal ID: $animal_id.";
-        $sqlLog = "INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+        $sqlLog = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                    VALUES (:log_uid, :log_uname, 'EDIT_ANIMAL', 'ANIMAL_RECORDS', :log_details, :log_ip)";
         $log_stmt = $conn->prepare($sqlLog);
         $log_stmt->execute([

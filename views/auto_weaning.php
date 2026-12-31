@@ -6,9 +6,8 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('settings');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
-if($_SESSION['user']['USER_TYPE'] !== 4) {
+if((int)($_SESSION['user']['USER_TYPE'] ?? 0) !== 4) {
     echo "<script>alert('Access denied.'); window.location.href = 'admin_dashboard.php';</script>";
     exit();
 }

@@ -1,6 +1,9 @@
 <?php
 // globalxadminzportal/verification.php
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 if (!isset($_SESSION['is_global']) || $_SESSION['is_global'] !== 1) { header('Location: login.php'); exit; }
 
 require_once '../config/SadminConnection.php';

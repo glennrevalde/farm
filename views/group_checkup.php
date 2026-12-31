@@ -12,7 +12,6 @@ $page = "transactions";
 $event_ids = trim($_GET['event_ids'] ?? '');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php';
 
 // --- 1. AJAX HANDLER ---
@@ -24,18 +23,19 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings' && isset($_GET['location_id'])) {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['location_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['location_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         
         if ($action === 'get_bldg_animals_for_sale' && isset($_GET['building_id'])) {
             $bldg_id = $_GET['building_id'];
             $sql = "SELECT p.PEN_ID, p.PEN_NAME, a.ANIMAL_ID, a.TAG_NO, a.CURRENT_ACTUAL_WEIGHT 
-                    FROM PENS p 
+                    FROM pens p 
+                    JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID
                     LEFT JOIN animal_records a ON p.PEN_ID = a.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold'
-                    WHERE p.BUILDING_ID = ? ORDER BY p.PEN_NAME, a.TAG_NO";
+                    WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?) ORDER BY p.PEN_NAME, a.TAG_NO";
             $stmt = $conn->prepare($sql);
-            $stmt->execute([$bldg_id]);
+            $stmt->execute([(int)$bldg_id, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
             $data = [];
             foreach($results as $r) {
@@ -83,6 +83,13 @@ if (isset($_GET['action'])) {
             $stmt = $conn->prepare($sql);
             $stmt->execute($params);
             $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            // Rendered with innerHTML on the page → escape the free-text fields
+            foreach ($rows as &$r) {
+                foreach (['TAG_NO', 'VET_NAME', 'REMARKS', 'LOCATION_NAME'] as $k) {
+                    $r[$k] = htmlspecialchars((string)($r[$k] ?? ''), ENT_QUOTES);
+                }
+            }
+            unset($r);
 
             echo json_encode([
                 'success' => true,
@@ -99,17 +106,17 @@ if (isset($_GET['action'])) {
 // --- 2. PAGE INIT ---
 try {
     if ($USER_LOCATION_ != 1000) {
-        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
+        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
         $stmt->execute([$USER_LOCATION_]);
         $locs = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } else {
-        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
     }
 
     $personnel = $conn->query("
         SELECT FULL_NAME COLLATE utf8mb4_general_ci AS FULL_NAME, POSITION FROM employees WHERE STATUS = 'Active'
         UNION
-        SELECT FULL_NAME COLLATE utf8mb4_general_ci AS FULL_NAME, 'Veterinarian' AS POSITION FROM VETERINARIANS WHERE IS_ACTIVE = 1
+        SELECT FULL_NAME COLLATE utf8mb4_general_ci AS FULL_NAME, 'Veterinarian' AS POSITION FROM veterinarians WHERE IS_ACTIVE = 1
         ORDER BY FULL_NAME ASC
     ")->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) { $locs = []; $personnel = []; }
@@ -532,7 +539,7 @@ try {
                     <?php if($USER_LOCATION_ == 1000): ?>
                     <select id="histLoc" class="filter-input" onchange="loadHistory(1)">
                         <option value="">All Locations</option>
-                        <?php foreach($locs as $l): ?><option value="<?= $l['LOCATION_ID'] ?>"><?= $l['LOCATION_NAME'] ?></option><?php endforeach; ?>
+                        <?php foreach($locs as $l): ?><option value="<?= $l['LOCATION_ID'] ?>"><?= htmlspecialchars($l['LOCATION_NAME']) ?></option><?php endforeach; ?>
                     </select>
                     <?php endif; ?>
                     
@@ -815,7 +822,7 @@ async function loadHistory(page) {
     const to = document.getElementById('histTo').value;
 
     try {
-        const query = `action=get_checkup_history&p=${page}&search=${search}&loc_filter=${loc}&date_from=${from}&date_to=${to}`;
+        const query = `action=get_checkup_history&p=${page}&search=${encodeURIComponent(search)}&loc_filter=${loc}&date_from=${from}&date_to=${to}`;
         const res = await fetch(`?${query}`);
         const result = await res.json();
 

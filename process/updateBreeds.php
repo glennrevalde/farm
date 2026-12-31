@@ -1,10 +1,12 @@
 <?php
 // ../process/updateBreed.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['breed']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -39,8 +41,8 @@ try {
     // 2. Fetch Original Data (For Audit Log Comparison) and Lock Row
     // We join with Animal_Type to get the text name of the *old* type for the log
     $sqlFetch = "SELECT b.BREED_NAME, b.ANIMAL_TYPE_ID, t.ANIMAL_TYPE_NAME
-                 FROM BREEDS b
-                 LEFT JOIN ANIMAL_TYPE t ON b.ANIMAL_TYPE_ID = t.ANIMAL_TYPE_ID
+                 FROM breeds b
+                 LEFT JOIN animal_type t ON b.ANIMAL_TYPE_ID = t.ANIMAL_TYPE_ID
                  WHERE b.BREED_ID = :id 
                  FOR UPDATE";
     
@@ -69,7 +71,7 @@ try {
     }
 
     // 4. Perform Update
-    $sqlUpdate = "UPDATE BREEDS SET BREED_NAME = :name, ANIMAL_TYPE_ID = :type_id WHERE BREED_ID = :id";
+    $sqlUpdate = "UPDATE breeds SET BREED_NAME = :name, ANIMAL_TYPE_ID = :type_id WHERE BREED_ID = :id";
     $update_stmt = $conn->prepare($sqlUpdate);
     
     $update_params = [
@@ -91,7 +93,7 @@ try {
     if ($type_changed) {
         // We need the NEW type name for the log
         $new_type_name = "ID: $animal_type_id";
-        $type_lookup_sql = "SELECT ANIMAL_TYPE_NAME FROM ANIMAL_TYPE WHERE ANIMAL_TYPE_ID = :id";
+        $type_lookup_sql = "SELECT ANIMAL_TYPE_NAME FROM animal_type WHERE ANIMAL_TYPE_ID = :id";
         $type_lookup_stmt = $conn->prepare($type_lookup_sql);
         $type_lookup_stmt->execute([':id' => $animal_type_id]);
         
@@ -105,7 +107,7 @@ try {
     $logDetails = "Updated Breed (ID: $breed_id). " . implode("; ", $changes);
 
     // 6. Insert Audit Log
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'EDIT_BREED', 'BREEDS', :details, :ip)";

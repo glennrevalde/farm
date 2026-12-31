@@ -1,6 +1,9 @@
 <?php
 // globalxadminzportal/login.php
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 
 // Already logged in — redirect based on role
 if (isset($_SESSION['user_id'])) {

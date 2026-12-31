@@ -9,7 +9,6 @@ include '../security/checkAccess.php';
 checkAccess('group_sell_animals');
 $page = "transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php'; // ADDED LOCATION FUNCTION
 
 // 1. AJAX HANDLER
@@ -21,7 +20,7 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings' && isset($_GET['location_id'])) {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['location_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['location_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         
@@ -36,13 +35,14 @@ if (isset($_GET['action'])) {
                            COALESCE((SELECT SUM(VACCINATION_COST + VACCINE_COST) FROM vaccination_records WHERE ANIMAL_ID = a.ANIMAL_ID), 0) as cost_vac,
                            COALESCE((SELECT SUM(TOTAL_COST) FROM vitamins_supplements_transactions WHERE ANIMAL_ID = a.ANIMAL_ID), 0) as cost_vit,
                            COALESCE((SELECT SUM(COST) FROM check_ups WHERE ANIMAL_ID = a.ANIMAL_ID), 0) as cost_chk
-                    FROM PENS p 
+                    FROM pens p 
+                    JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID
                     LEFT JOIN animal_records a ON p.PEN_ID = a.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold'
-                    WHERE p.BUILDING_ID = ? 
+                    WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?)
                     ORDER BY p.PEN_NAME, a.TAG_NO";
             
             $stmt = $conn->prepare($sql);
-            $stmt->execute([$bldg_id]);
+            $stmt->execute([(int)$bldg_id, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
             
             $data = [];
@@ -69,9 +69,10 @@ if (isset($_GET['action'])) {
                     COALESCE((SELECT SUM(TOTAL_COST) FROM vitamins_supplements_transactions WHERE ANIMAL_ID = a.ANIMAL_ID), 0) as cost_vit,
                     COALESCE((SELECT SUM(COST) FROM check_ups WHERE ANIMAL_ID = a.ANIMAL_ID), 0) as cost_chk
                 FROM animal_records a
-                WHERE a.TAG_NO = ? AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold'";
+                WHERE a.TAG_NO = ? AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold'
+                  AND (? = 1000 OR a.LOCATION_ID = ?)";
             $stmt = $conn->prepare($sql);
-            $stmt->execute([$tag]);
+            $stmt->execute([$tag, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             $animal = $stmt->fetch(PDO::FETCH_ASSOC);
             if ($animal) {
                 echo json_encode(['success' => true, 'animal' => $animal]);
@@ -92,7 +93,9 @@ if ($USER_LOCATION_ != 1000) {
     $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fetchAll(PDO::FETCH_ASSOC);
 }
 
-$buyers = $conn->query("SELECT FULL_NAME FROM buyers WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+require_once __DIR__ . '/../config/FarmBooks.php';
+$buyers = farm_buyers($conn);                 // customers of the books
+$cash_accounts = farm_cash_accounts($conn);   // where a paid sale is received
 ?>
 
 <!DOCTYPE html>
@@ -439,6 +442,20 @@ $buyers = $conn->query("SELECT FULL_NAME FROM buyers WHERE IS_ACTIVE = 1 ORDER B
                 </select>
             </div>
             <div class="form-group">
+                <select id="payment_mode" class="form-select" onchange="document.getElementById('deposit_wrap').style.display = this.value === 'invoice' ? 'none' : ''">
+                    <option value="receipt">Paid now (Sales Receipt in Accounting)</option>
+                    <option value="invoice">On account (Invoice in Accounting, collect later)</option>
+                </select>
+            </div>
+            <div class="form-group" id="deposit_wrap">
+                <select id="deposit_account_id" class="form-select">
+                    <option value="">Received in: Undeposited Funds</option>
+                    <?php foreach ($cash_accounts as $ca): ?>
+                        <option value="<?= (int)$ca['id'] ?>">Received in: <?= htmlspecialchars($ca['code'] . ' ' . $ca['name']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="form-group">
                 <input type="text" id="sale_date" class="form-control date-picker" placeholder="Date of Sale" required>
             </div>
             <div class="form-group">
@@ -748,7 +765,7 @@ $buyers = $conn->query("SELECT FULL_NAME FROM buyers WHERE IS_ACTIVE = 1 ORDER B
             const tr = document.createElement('tr');
             tr.innerHTML = `
                 <td data-label="Tag No" class="td-tag" style="padding-left:1.5rem;">${a.TAG_NO}</td>
-                <td data-label="Recorded Weight" class="td-weight td-mono">${weight.toFixed(2)} kg</td>
+                <td data-label="Recorded Weight" data-weight="${weight}" class="td-weight td-mono">${weight.toFixed(2)} kg</td>
                 <td data-label="Net Cost" data-cost="${totalCost}" class="td-cost td-mono">₱${fmt(totalCost)}</td>
                 <td data-label="Sale Price" style="text-align:right; padding-right:1.5rem;">
                     <input type="number" step="0.01" min="0" class="price-input" 
@@ -881,6 +898,8 @@ $buyers = $conn->query("SELECT FULL_NAME FROM buyers WHERE IS_ACTIVE = 1 ORDER B
         payload.append('customer_name', buyer);
         payload.append('sale_date', saleDate);
         payload.append('notes', document.getElementById('notes').value);
+        payload.append('payment_mode', document.getElementById('payment_mode').value);
+        payload.append('deposit_account_id', document.getElementById('deposit_account_id').value);
         
         const count = activeRows.length;
         const overheadTotal = parseFloat(document.getElementById('overhead_cost').value) || 0;

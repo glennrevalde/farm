@@ -11,7 +11,6 @@ include '../security/checkAccess.php';
 checkAccess('check_ups');
 $page="transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 
 try {
@@ -24,28 +23,28 @@ try {
                             a.TAG_NO, 
                             a.LOCATION_ID, a.BUILDING_ID, a.PEN_ID,
                             at.ANIMAL_TYPE_NAME 
-                      FROM CHECK_UPS c 
-                      LEFT JOIN ANIMAL_RECORDS a ON c.ANIMAL_ID = a.ANIMAL_ID 
-                      LEFT JOIN ANIMAL_TYPE at ON a.ANIMAL_TYPE_ID = at.ANIMAL_TYPE_ID
+                      FROM check_ups c 
+                      LEFT JOIN animal_records a ON c.ANIMAL_ID = a.ANIMAL_ID 
+                      LEFT JOIN animal_type at ON a.ANIMAL_TYPE_ID = at.ANIMAL_TYPE_ID
                       ORDER BY c.CHECKUP_DATE DESC";
     $stmt = $conn->prepare($checkups_sql);
     $stmt->execute();
     $checkups_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 2. Fetch Locations
-    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC";
+    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC";
     $stmt = $conn->prepare($locations_sql);
     $stmt->execute();
     $locations = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 3. Fetch Animal Types
-    $animal_types_sql = "SELECT ANIMAL_TYPE_ID, ANIMAL_TYPE_NAME FROM ANIMAL_TYPE ORDER BY ANIMAL_TYPE_NAME ASC";
+    $animal_types_sql = "SELECT ANIMAL_TYPE_ID, ANIMAL_TYPE_NAME FROM animal_type ORDER BY ANIMAL_TYPE_NAME ASC";
     $stmt = $conn->prepare($animal_types_sql);
     $stmt->execute();
     $animal_types_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 4. Retrieve Veterinarians
-    $vets_sql = "SELECT FULL_NAME FROM VETERINARIANS WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC";
+    $vets_sql = "SELECT FULL_NAME FROM veterinarians WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC";
     $stmt = $conn->prepare($vets_sql);
     $stmt->execute();
     $vets_data = $stmt->fetchAll(PDO::FETCH_ASSOC);

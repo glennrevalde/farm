@@ -1,58 +1,50 @@
 <?php
-/**
- * Retrieves data from the database (SELECT).
- * * @param PDO $conn The PDO connection object
- * @param string $sql The SQL query with named placeholders (e.g., :id)
- * @param array $params Associative array of parameters (e.g., [':id' => 1])
- * @return array Associative array of results
- */
-function retrieveData($conn, $sql, $params = []) {
-    try {
-        // Prepare the statement
-        $stmt = $conn->prepare($sql);
+// config/Queries.php
+//
+// Small helpers around PDO prepared statements.
+// On a database error the request stops with a generic message (details go to the PHP error log;
+// set APP_DEBUG=true in config/.env to show them on screen while developing).
 
-        // Execute automatically binds the parameters provided in the array
-        $result = $stmt->execute($params);
+require_once __DIR__ . '/Database.php';
 
-        if (!$result) {
-            $errorInfo = $stmt->errorInfo();
-            die("  Execute error: " . $errorInfo[2]);
+if (!function_exists('retrieveData')) {
+
+    function farm_query_failed(PDOException $e, string $sql): void
+    {
+        error_log('[FarmSystem] SQL error: ' . $e->getMessage() . ' | ' . preg_replace('/\s+/', ' ', $sql));
+        app_abort(app_debug() ? 'Database error: ' . $e->getMessage() : 'A database error occurred. Please try again.', 500);
+    }
+
+    /**
+     * Runs a SELECT and returns all rows as associative arrays.
+     * @param PDO    $conn
+     * @param string $sql    query with ? or :named placeholders
+     * @param array  $params values for the placeholders
+     */
+    function retrieveData($conn, $sql, $params = [])
+    {
+        try {
+            $stmt = $conn->prepare($sql);
+            $stmt->execute($params);
+            return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException $e) {
+            farm_query_failed($e, $sql);
         }
+        return [];
+    }
 
-        // Fetch all results as an associative array
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        
-        return $rows;
-
-    } catch (PDOException $e) {
-        die("  Error: " . $e->getMessage());
+    /**
+     * Runs an INSERT / UPDATE / DELETE. Returns true on success.
+     */
+    function modifyTable($conn, $sql, $params = [])
+    {
+        try {
+            $stmt = $conn->prepare($sql);
+            $stmt->execute($params);
+            return true;
+        } catch (PDOException $e) {
+            farm_query_failed($e, $sql);
+        }
+        return false;
     }
 }
-
-/**
- * Modifies data in the database (INSERT, UPDATE, DELETE).
- * * @param PDO $conn The PDO connection object
- * @param string $sql The SQL query with named placeholders
- * @param array $params Associative array of parameters
- * @return bool True on success
- */
-function modifyTable($conn, $sql, $params = []) {
-    try {
-        // Prepare the statement
-        $stmt = $conn->prepare($sql);
-
-        // Execute the statement
-        $result = $stmt->execute($params);
-
-        if (!$result) {
-            $errorInfo = $stmt->errorInfo();
-            die("  Execute error: " . $errorInfo[2]);
-        }
-
-        return true;
-
-    } catch (PDOException $e) {
-        die("  Error: " . $e->getMessage());
-    }
-}
-?>

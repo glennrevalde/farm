@@ -8,7 +8,6 @@ include '../security/checkAccess.php';
 checkAccess('active_users_report');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // --- 1. GET FILTER INPUTS ---
 $user_type = $_GET['user_type'] ?? '';
@@ -30,8 +29,8 @@ try {
         ut.USER_TYPE_NAME,
         DATE_FORMAT(u.CREATED_AT, '%m/%d/%Y %h:%i %p') AS CREATED_AT_FMT,
         DATE_FORMAT(u.DATE_UPDATED, '%m/%d/%Y %h:%i %p') AS DATE_UPDATED_FMT
-    FROM USERS u
-    LEFT JOIN USER_TYPES ut ON u.USER_TYPE = ut.USER_TYPE_ID
+    FROM users u
+    LEFT JOIN user_types ut ON u.USER_TYPE = ut.USER_TYPE_ID
     WHERE 1=1";
 
     $params = [];
@@ -78,7 +77,7 @@ try {
     }
 
     // --- 4. FETCH DROPDOWNS ---
-    $user_types = $conn->query("SELECT USER_TYPE_ID, USER_TYPE_NAME FROM USER_TYPES ORDER BY USER_TYPE_NAME")->fetchAll(PDO::FETCH_ASSOC);
+    $user_types = $conn->query("SELECT USER_TYPE_ID, USER_TYPE_NAME FROM user_types ORDER BY USER_TYPE_NAME")->fetchAll(PDO::FETCH_ASSOC);
 
 } catch (Exception $e) {
     $users = [];
@@ -552,7 +551,7 @@ if ($is_active !== '') $active_filters++;
 
         <div class="filter-footer">
             <div class="filter-footer-left">
-                <a href="active_user_report.php" class="btn btn-ghost btn-sm">
+                <a href="active_users_report.php" class="btn btn-ghost btn-sm">
                     <i class="fa-solid fa-rotate-left"></i> Reset
                 </a>
                 <button type="submit" form="filterForm" class="btn btn-primary btn-sm">

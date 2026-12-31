@@ -1,11 +1,13 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 
 header('Content-Type: application/json');
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['manage_accounts']);
 
 if (!isset($_SESSION['user']['USER_ID'])) {
     echo json_encode([
@@ -27,7 +29,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
-$target_user_id = $_POST['user_id'] ?? null;
+$target_user_id = (int)($_POST['user_id'] ?? 0);
 
 if (!$target_user_id) {
     echo json_encode([
@@ -37,7 +39,7 @@ if (!$target_user_id) {
     exit;
 }
 
-if ($target_user_id == $user_id) {
+if ($target_user_id === (int)$user_id) {
     echo json_encode([
         'success' => false,  //   Changed
         'message' => 'You cannot deactivate your own account.'
@@ -54,7 +56,7 @@ try {
 
     $user_sql = "
         SELECT FULL_NAME, EMAIL, IS_ACTIVE 
-        FROM USERS 
+        FROM users 
         WHERE USER_ID = :id 
         FOR UPDATE
     ";
@@ -74,7 +76,7 @@ try {
     $target_user_name = $user['FULL_NAME'];
     $target_email = $user['EMAIL'];
     $update_sql = "
-        UPDATE USERS 
+        UPDATE users 
         SET IS_ACTIVE = 0,
             DATE_UPDATED = NOW()
         WHERE USER_ID = :id
@@ -89,7 +91,7 @@ try {
     $details = "Soft-deactivated user: {$target_user_name} (ID: {$target_user_id})";
 
     $log_sql = "
-        INSERT INTO AUDIT_LOGS
+        INSERT INTO audit_logs
         (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
         VALUES
         (:user_id, :username, 'SOFT_DELETE_USER', 'USERS', :details, :ip)
@@ -106,14 +108,8 @@ try {
     
     $conn->commit();
 
-    // GLOBAL DEACTIVATION ===================================================================================================================
-
-    require_once '../config/SadminConnection.php';
-
-    $stmt = $conn->prepare("UPDATE users SET status = ? WHERE email = ?");
-    $stmt->execute([0, $target_email]);
-        
-    // END GLOBAL DEACTIVATION ===================================================================================================================
+    // Deactivation is limited to THIS farm. The portal account and the user's access to
+    // other farms are not touched (platform super admins disable portal accounts).
 
     echo json_encode([
         'success' => true,  //   Changed from 'status' => 'success'

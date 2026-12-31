@@ -8,7 +8,6 @@ include '../security/checkAccess.php';
 checkAccess('animal_type');
 $page = "admin_dashboard"; 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
 {
@@ -26,7 +25,7 @@ try {
     }
 
     // 1. Fetch Animal Types
-    $sql = "SELECT * FROM Animal_Type ORDER BY ANIMAL_TYPE_ID ASC";
+    $sql = "SELECT * FROM animal_type ORDER BY ANIMAL_TYPE_ID ASC";
     $stmt = $conn->prepare($sql);
     $stmt->execute();
     $animal_type_data = $stmt->fetchAll(PDO::FETCH_ASSOC);

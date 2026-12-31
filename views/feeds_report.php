@@ -8,7 +8,7 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('feeds_feeding_supplies_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // --- 1. GET FILTER INPUTS ---
 $location_id  = $_GET['location'] ?? '';
@@ -22,43 +22,15 @@ $date_to      = $_GET['date_to'] ?? '';
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
-    // --- 2. BUILD SQL QUERY (INVENTORY) ---
-    $sql = "SELECT 
-            f.FEED_ID,
-            f.FEED_NAME,
-            f.TOTAL_WEIGHT_KG,
-            f.TOTAL_COST,
-            DATE_FORMAT(f.DATE_CREATED, '%m/%d/%Y') as DATE_CREATED_FMT,
-            DATE_FORMAT(f.DATE_UPDATED, '%m/%d/%Y %h:%i %p') as DATE_UPDATED_FMT,
-            f.LOCATION_ID,
-            l.LOCATION_NAME
-        FROM feeds f
-        LEFT JOIN locations l ON f.LOCATION_ID = l.LOCATION_ID
-        WHERE 1=1";
-
-    $params = [];
-
-    if ($location_id) {
-        $sql .= " AND f.LOCATION_ID = :loc_id";
-        $params[':loc_id'] = $location_id;
-    }
-    
-    if ($date_from && $date_to) {
-        $sql .= " AND f.DATE_UPDATED BETWEEN :date_from AND :date_to";
-        $params[':date_from'] = $date_from . ' 00:00:00';
-        $params[':date_to']   = $date_to . ' 23:59:59';
-    }
-
-    if ($search_term) {
-        $sql .= " AND f.FEED_NAME LIKE :search";
-        $params[':search'] = "%$search_term%";
-    }
-
-    $sql .= " ORDER BY f.FEED_NAME ASC"; 
-
-    $stmt = $conn->prepare($sql);
-    $stmt->execute($params);
-    $raw_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // --- 2. STOCK ---
+    // Stock of the inventory in the books (the farm's stock tables were replaced by it)
+    $raw_data = farm_stock_report($conn, 'feed', [
+        'location_id' => $location_id ?: null,
+        'date_from'   => ($date_from && $date_to) ? $date_from : null,
+        'date_to'     => ($date_from && $date_to) ? $date_to : null,
+        'search'      => $search_term,
+        'by_location' => true,
+    ]);
 
     // --- 3. PROCESS INVENTORY DATA & STATS ---
     $feeds = [];
@@ -666,7 +638,7 @@ if ($search_term) $active_filters++;
 
         <div class="filter-footer">
             <div class="filter-footer-left">
-                <a href="feed_report.php" class="btn btn-ghost btn-sm">
+                <a href="feeds_report.php" class="btn btn-ghost btn-sm">
                     <i class="fa-solid fa-rotate-left"></i> Reset
                 </a>
                 <button type="submit" form="filterForm" class="btn btn-primary btn-sm">
@@ -722,7 +694,7 @@ if ($search_term) $active_filters++;
                             <td data-label="Avg Cost/KG" class="text-right val-cost">₱<?= number_format($f['AVG_COST_PER_KG'], 2) ?></td>
                             <td data-label="Status"><span class="badge <?= $badgeClass ?>"><?= $f['STATUS_LABEL'] ?></span></td>
                             <td data-label="History" class="text-center">
-                                <a href="viewFeedsLedger.php?id=<?= $f['FEED_ID'] ?>" class="btn-ledger">
+                                <a href="viewFeedsLedger.php?id=<?= $f['FEED_ID'] ?>&location_id=<?= (int)$f['LOCATION_ID'] ?>" class="btn-ledger">
                                     <i class="fa-solid fa-clock-rotate-left"></i> Ledger
                                 </a>
                             </td>

@@ -1,125 +1,84 @@
 <?php
-session_start(); // 1. Start Session
+// process/deleteVaccination.php
+//
+// Deletes one vaccination: the vaccine goes back into the accounting inventory (the posting is voided when it was
+// this record's alone, otherwise the quantity is returned at the cost it carried); the cost comes off the
+// animal's operational costs and book value.
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 error_reporting(0);
 ini_set('display_errors', 0);
-
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['vaccination']);
 
-// Get User Info (Safe Fallback)
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
 $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
-$response = ['success' => false, 'message' => ''];
-
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    
-    $vaccination_id = $_POST['vaccination_id'] ?? null;
-
-    if (!$vaccination_id) {
-        $response['message'] = 'Vaccination ID is missing.';
-        echo json_encode($response);
-        exit;
-    }
-
-    try {
-        if (!isset($conn)) {
-            throw new Exception("Database connection failed.");
-        }
-
-        // ---------------------------------------------------------
-        // START TRANSACTION
-        // ---------------------------------------------------------
-        $conn->beginTransaction();
-
-        // 1. GET RECORD DETAILS (for Stock Refund and Audit Log)
-        // Using FOR UPDATE to lock vaccine record and stock
-        $getSql = "SELECT vr.ITEM_ID, vr.QUANTITY, ar.TAG_NO, v.SUPPLY_NAME 
-                   FROM VACCINATION_RECORDS vr
-                   JOIN ANIMAL_RECORDS ar ON vr.ANIMAL_ID = ar.ANIMAL_ID
-                   JOIN VACCINES v ON vr.ITEM_ID = v.SUPPLY_ID
-                   WHERE vr.VACCINATION_ID = :id FOR UPDATE";
-        
-        $getStmt = $conn->prepare($getSql);
-        $getStmt->execute([':id' => $vaccination_id]);
-        
-        $row = $getStmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$row) {
-            // Rollback just in case
-            $conn->rollBack();
-            throw new Exception("Vaccination record not found or already deleted.");
-        }
-
-        $itemId = $row['ITEM_ID']; 
-        $qty    = $row['QUANTITY'];
-        $animal_tag = $row['TAG_NO'];
-        $vaccine_name = $row['SUPPLY_NAME'];
-
-        // 2. RESTORE STOCK TO 'VACCINES' TABLE
-        // Note: Replaced SYSDATE with NOW()
-        $restoreSql = "UPDATE VACCINES 
-                       SET TOTAL_STOCK = TOTAL_STOCK + :qty, 
-                           DATE_UPDATED = NOW() 
-                       WHERE SUPPLY_ID = :item_id";
-        
-        $restoreStmt = $conn->prepare($restoreSql);
-        $restoreParams = [
-            ':qty'     => $qty,
-            ':item_id' => $itemId
-        ];
-
-        if (!$restoreStmt->execute($restoreParams)) {
-            throw new Exception("Failed to restore stock.");
-        }
-
-        // 3. DELETE THE RECORD
-        $delSql = "DELETE FROM VACCINATION_RECORDS WHERE VACCINATION_ID = :id";
-        $delStmt = $conn->prepare($delSql);
-        
-        if (!$delStmt->execute([':id' => $vaccination_id])) {
-            throw new Exception("Delete failed.");
-        }
-
-        // 4. INSERT AUDIT LOG
-        // Note: Removed RECORD_ID column based on your previous input.
-        $logDetails = "Deleted Vaccination Record (ID: $vaccination_id) for Animal $animal_tag. Restored $qty of $vaccine_name.";
-        
-        $log_sql = "INSERT INTO AUDIT_LOGS 
-                    (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
-                    VALUES 
-                    (:user_id, :username, 'DELETE_VACCINATION', 'VACCINATION_RECORDS', :details, :ip)";
-        
-        $log_stmt = $conn->prepare($log_sql);
-        
-        $log_params = [
-            ':user_id'  => $user_id,
-            ':username' => $username,
-            ':details'  => $logDetails,
-            ':ip'       => $ip_address
-        ];
-        
-        if (!$log_stmt->execute($log_params)) {
-            throw new Exception("Audit Log Failed.");
-        }
-
-        // 5. Commit both the restore, delete, and log
-        $conn->commit();
-        
-        $response['success'] = true;
-        $response['message'] = "  Record deleted and $vaccine_name stock restored.";
-        
-    } catch (Exception $e) {
-        // 6. Rollback on Error
-        if (isset($conn) && $conn->inTransaction()) {
-            $conn->rollBack();
-        }
-        $response['message'] = '  Delete Failed: ' . $e->getMessage();
-    }
-} else {
-    $response['message'] = '  Invalid request method.';
+if ($_SERVER["REQUEST_METHOD"] !== "POST") {
+    echo json_encode(['success' => false, 'message' => 'Invalid request method.']);
+    exit;
 }
 
-echo json_encode($response);
-?>
+try {
+    $vaccination_id = (int)($_POST['vaccination_id'] ?? 0);
+    if (!$vaccination_id) {
+        throw new Exception('Vaccination ID is missing.');
+    }
+
+    $conn->beginTransaction();
+
+    // 1. The record (locked)
+    $row = farm_lock_usage($conn, 'vaccination', 'VACCINATION_ID = ?', [$vaccination_id])[0] ?? null;
+    if (!$row) {
+        throw new Exception("Vaccination record not found or already deleted.");
+    }
+    $qty = (float)$row['QUANTITY'];
+    $animal_tag = $row['TAG_NO'] ?? 'Unknown';
+    $vaccine_name = $row['ITEM_NAME'];
+
+    // 2. The record and its operational cost (edited records carry "... Ref: VR-[ID]"; others match the animal and date)
+    $conn->prepare("DELETE FROM vaccination_records WHERE VACCINATION_ID = ?")->execute([$vaccination_id]);
+    $findOp = $conn->prepare("SELECT op_cost_id FROM operational_cost WHERE description LIKE ? LIMIT 1");
+    $findOp->execute(["% Ref: VR-" . $vaccination_id]);
+    $op_id = $findOp->fetchColumn();
+    $op_cost = round((float)$row['VACCINATION_COST'] + (float)$row['VACCINE_COST'], 2);
+    if (!$op_id && $op_cost > 0) {
+        $findOp = $conn->prepare("SELECT op_cost_id FROM operational_cost
+                                  WHERE animal_id = ? AND datetime_created = ? AND description LIKE 'Vaccin%'
+                                    AND description NOT LIKE '%Ref: VR-%'
+                                  ORDER BY (operation_cost = ?) DESC, op_cost_id ASC LIMIT 1");
+        $findOp->execute([$row['ANIMAL_ID'], $row['VACCINATION_DATE'], $op_cost]);
+        $op_id = $findOp->fetchColumn();
+    }
+    if ($op_id) {
+        $conn->prepare("DELETE FROM operational_cost WHERE op_cost_id = ?")->execute([$op_id]);
+    }
+
+    // 3. The vaccine back into stock in the books; the animal's book value follows
+    $res = farm_reverse_usage($conn, 'vaccination', [$row], "Vaccination VR-$vaccination_id deleted (Tag $animal_tag)", $row['BATCH_ID'] ?: ('VR-' . $vaccination_id));
+
+    // 4. Audit log
+    $logDetails = "Deleted Vaccination Record (ID: $vaccination_id) for Animal $animal_tag. Restored $qty of $vaccine_name"
+                . ($res['txns'] ? ' (' . implode(', ', array_map([FarmBooks::class, 'txnNo'], $res['txns'])) . ')' : '') . '.';
+    $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
+                    VALUES (?, ?, 'DELETE_VACCINATION', 'VACCINATION_RECORDS', ?, ?)")
+         ->execute([$user_id, $username, $logDetails, $ip_address]);
+
+    $conn->commit();
+    $res = null;    // committed: nothing to undo in the books
+    echo json_encode(['success' => true, 'message' => "Record deleted and $vaccine_name stock restored."]);
+
+} catch (Throwable $e) {
+    // the farm side did not save: the stock put back in the books comes out again
+    farm_undo_reversal($res ?? null, $e->getMessage());
+    if (isset($conn) && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] deleteVaccination: ' . $e->getMessage());
+    }
+    echo json_encode(['success' => false, 'message' => 'Delete Failed: ' . ($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage())]);
+}

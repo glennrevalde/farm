@@ -1,8 +1,10 @@
 <?php
 // process/addEmployee.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['employee_list']);
 
 header('Content-Type: application/json');
 

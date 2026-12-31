@@ -1,7 +1,9 @@
 <?php
 // process/updateAnimalBio.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['edit_bio_info']);
 header('Content-Type: application/json');
 
 // --- AUDIT LOG CONTEXT ---

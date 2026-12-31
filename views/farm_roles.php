@@ -7,7 +7,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('farm_roles'); 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
 {

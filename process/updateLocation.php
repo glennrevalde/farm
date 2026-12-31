@@ -1,10 +1,13 @@
 <?php
 // ../process/updateLocation.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['location']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -46,6 +49,10 @@ if ($latitude !== null && $latitude !== '' && !is_numeric($latitude)) {
     exit;
 }
 
+// Coordinates are optional (no map pin = NULL, not 0)
+if ($longitude === '') $longitude = null;
+if ($latitude === '') $latitude = null;
+
 // Construct Full Address
 $full_address = $complete_address;
 if (!empty($city)) {
@@ -65,7 +72,7 @@ try {
 
     // 1. UPDATE LOCATION
     // Note: Replaced SYSTIMESTAMP with NOW()
-    $sqlUpdate = "UPDATE LOCATIONS SET
+    $sqlUpdate = "UPDATE locations SET
                     LOCATION_NAME = :location_name,
                     COMPLETE_ADDRESS = :complete_address,
                     LONGITUDE = :longitude,
@@ -93,7 +100,7 @@ try {
     // Note: In MySQL, if new values are identical to old values, rowCount() returns 0.
     // We explicitly check if the ID exists to distinguish "no changes" from "ID not found".
     if ($stmt->rowCount() == 0) {
-        $checkSql = "SELECT 1 FROM LOCATIONS WHERE LOCATION_ID = :id";
+        $checkSql = "SELECT 1 FROM locations WHERE LOCATION_ID = :id";
         $checkStmt = $conn->prepare($checkSql);
         $checkStmt->execute([':id' => $location_id]);
         
@@ -105,7 +112,7 @@ try {
     // 2. INSERT AUDIT LOG
     $logDetails = "Updated Location ID $location_id: '$location_name' (Address: $full_address)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'UPDATE_LOCATION', 'LOCATIONS', :details, :ip)";
@@ -124,6 +131,14 @@ try {
 
     // 3. COMMIT EVERYTHING
     $conn->commit();
+
+    // The location's inventory site in the books (stock is kept per location); a problem here does not undo the
+    // location: the site is also made the first time stock is used there
+    try {
+        FarmBooks::syncSites();
+    } catch (Throwable $e) {
+        error_log('[FarmSystem] inventory site of the location: ' . $e->getMessage());
+    }
 
     // Redirect Success
     header("Location: $redirect_page?status=success&msg=" . urlencode("Location ID $location_id updated successfully."));

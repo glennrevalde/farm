@@ -1,178 +1,105 @@
 <?php
-session_start(); // 1. Start Session
+// process/addTreatmentTransaction.php
+//
+// One treatment of one animal. The medicine comes out of the accounting inventory at the animal's location
+// (an inventory adjustment that charges Livestock); its cost is recorded on the treatment, on the animal's
+// operational costs and on its book value.
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
-
-// Turn off default error reporting to prevent PHP warnings breaking JSON
 error_reporting(0);
 ini_set('display_errors', 0);
 
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['medication']);
 
-// Get User Info (Safe Fallback)
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
 $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
 $response = ['success' => false, 'message' => ''];
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
+if ($_SERVER["REQUEST_METHOD"] !== "POST") {
+    echo json_encode(['success' => false, 'message' => 'Invalid request method.']);
+    exit;
+}
 
-    $animal_id   = $_POST['animal_id'] ?? null;
-    $item_id     = $_POST['item_id'] ?? null; // Maps to MEDICINES.SUPPLY_ID
-    $dosage      = $_POST['dosage'] ?? '';
-    $quantity    = floatval($_POST['quantity_used'] ?? 0);
-    $trans_date  = $_POST['transaction_date'] ?? date('Y-m-d H:i:s');
-    $remarks     = $_POST['remarks'] ?? '';
+$posting = null;
+try {
+    $animal_id  = (int)($_POST['animal_id'] ?? 0);
+    $item_id    = (int)($_POST['item_id'] ?? 0);      // inventory item (accounting)
+    $dosage     = trim((string)($_POST['dosage'] ?? ''));
+    $quantity   = farm_use_qty('medication', $_POST['quantity_used'] ?? 0);
+    $trans_date = str_replace('T', ' ', trim((string)($_POST['transaction_date'] ?? '')));
+    if ($trans_date === '') $trans_date = date('Y-m-d H:i:s');
+    if (strlen($trans_date) == 16) $trans_date .= ':00';
+    $remarks    = trim((string)($_POST['remarks'] ?? ''));
 
-    // 1. Basic Validation
     if (!$animal_id || !$item_id || $quantity <= 0) {
-        $response['message'] = 'Missing required fields or invalid quantity.';
-        echo json_encode($response);
-        exit;
+        throw new Exception('Missing required fields or invalid quantity.');
+    }
+    if (strtotime($trans_date) === false) {
+        throw new Exception('Invalid transaction date.');
     }
 
-    try {
-        if (!isset($conn)) {
-            throw new Exception("Database connection failed.");
-        }
-
-        // ---------------------------------------------------------
-        // START TRANSACTION
-        // ---------------------------------------------------------
-        $conn->beginTransaction();
-
-        // 2. Check Stock & Cost in MEDICINES Table (Lock Row)
-        $stockSql = "SELECT TOTAL_STOCK, TOTAL_COST, SUPPLY_NAME 
-                     FROM MEDICINES 
-                     WHERE SUPPLY_ID = :id 
-                     FOR UPDATE";
-        $stockStmt = $conn->prepare($stockSql);
-        $stockStmt->execute([':id' => $item_id]);
-        
-        $stockRow = $stockStmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$stockRow) {
-            throw new Exception("Medicine item not found in inventory.");
-        }
-
-        $medicine_name = $stockRow['SUPPLY_NAME'];
-        $currentStock  = floatval($stockRow['TOTAL_STOCK']);
-        $currentValue  = floatval($stockRow['TOTAL_COST']);
-
-        // Check Stock Availability
-        if ($currentStock < $quantity) {
-            throw new Exception("Insufficient stock for {$medicine_name}. Available: {$currentStock}");
-        }
-
-        // ---------------------------------------------------------
-        // 3. CALCULATE COST
-        // Logic: (Total Value / Total Stock) = Price Per Unit
-        //        Price Per Unit * Quantity Used = Transaction Cost
-        // ---------------------------------------------------------
-        $price_per_unit = ($currentStock > 0) ? ($currentValue / $currentStock) : 0;
-        $transaction_cost = $price_per_unit * $quantity;
-
-        // 4. Get Animal Tag No (For the Audit Log)
-        $animalSql = "SELECT TAG_NO FROM ANIMAL_RECORDS WHERE ANIMAL_ID = :aid";
-        $animalStmt = $conn->prepare($animalSql);
-        $animalStmt->execute([':aid' => $animal_id]);
-        $animalRow = $animalStmt->fetch(PDO::FETCH_ASSOC);
-        $animal_tag = $animalRow['TAG_NO'] ?? 'Unknown Animal';
-
-        // 5. Update MEDICINES Inventory
-        $updateStockSql = "UPDATE MEDICINES 
-                           SET TOTAL_STOCK = TOTAL_STOCK - :qty, 
-                               TOTAL_COST = TOTAL_COST - :cost_val,
-                               DATE_UPDATED = NOW() 
-                           WHERE SUPPLY_ID = :id";
-        
-        $updateStmt = $conn->prepare($updateStockSql);
-        if (!$updateStmt->execute([
-            ':qty' => $quantity, 
-            ':cost_val' => $transaction_cost,
-            ':id' => $item_id
-        ])) {
-            throw new Exception("Stock update failed.");
-        }
-
-        // 6. Insert into TREATMENT_TRANSACTIONS
-        $insertSql = "INSERT INTO TREATMENT_TRANSACTIONS 
-                      (ANIMAL_ID, ITEM_ID, DOSAGE, QUANTITY_USED, TOTAL_COST, TRANSACTION_DATE, REMARKS, CREATED_AT) 
-                      VALUES 
-                      (:animal_id, :item_id, :dosage, :qty, :total_cost, :t_date, :remarks, NOW())";
-
-        $stmt = $conn->prepare($insertSql);
-
-        $params = [
-            ':animal_id'  => $animal_id,
-            ':item_id'    => $item_id,
-            ':dosage'     => $dosage,
-            ':qty'        => $quantity,
-            ':total_cost' => $transaction_cost,
-            ':t_date'     => $trans_date,
-            ':remarks'    => $remarks
-        ];
-
-        if (!$stmt->execute($params)) {
-            throw new Exception("Transaction insert failed.");
-        }
-
-        // ---------------------------------------------------------
-        // 7. INSERT INTO OPERATIONAL_COST (NEW)
-        // ---------------------------------------------------------
-        if ($transaction_cost > 0) {
-            $opSql = "INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) 
-                      VALUES (:animal_id, :cost, :desc, :date)";
-            $opStmt = $conn->prepare($opSql);
-            
-            $opDesc = "Treatment: " . $medicine_name . " (Qty: " . $quantity . ")";
-            
-            $opStmt->execute([
-                ':animal_id' => $animal_id,
-                ':cost'      => $transaction_cost,
-                ':desc'      => $opDesc,
-                ':date'      => $trans_date
-            ]);
-        }
-
-        // 8. INSERT AUDIT LOG
-        $cost_display = number_format($transaction_cost, 2);
-        $logDetails = "Administered $quantity of $medicine_name (Cost: ₱$cost_display) to Animal $animal_tag (ID $animal_id). Dosage: $dosage.";
-
-        $log_sql = "INSERT INTO AUDIT_LOGS 
-                    (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
-                    VALUES 
-                    (:user_id, :username, 'ADD_TREATMENT', 'TREATMENT_TRANSACTIONS', :details, :ip)";
-
-        $log_stmt = $conn->prepare($log_sql);
-        
-        $log_params = [
-            ':user_id'  => $user_id,
-            ':username' => $username,
-            ':details'  => $logDetails,
-            ':ip'       => $ip_address
-        ];
-
-        if (!$log_stmt->execute($log_params)) {
-            throw new Exception("Audit Log Failed.");
-        }
-
-        // 9. COMMIT EVERYTHING
-        $conn->commit();
-        
-        $response['success'] = true;
-        $response['message'] = "  Treatment saved! Cost: ₱" . number_format($transaction_cost, 2);
-
-    } catch (Exception $e) {
-        if (isset($conn) && $conn->inTransaction()) {
-            $conn->rollBack();
-        }
-        $response['message'] = '  Error: ' . $e->getMessage();
+    $animalStmt = $conn->prepare("SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = ?");
+    $animalStmt->execute([$animal_id]);
+    $animal_tag = $animalStmt->fetchColumn();
+    if ($animal_tag === false) {
+        throw new Exception('Animal not found.');
     }
 
-} else {
-    $response['message'] = 'Invalid request method.';
+    $batch_id = uniqid('MED-', true);
+    $conn->beginTransaction();
+
+    // 1. Take the medicine out of stock (books)
+    $posting = FarmBooks::useOnAnimals($conn, 'medication', [
+        $animal_id => ['animal_id' => $animal_id, 'item_id' => $item_id, 'qty' => $quantity],
+    ], $trans_date, "Treatment: Tag $animal_tag", $batch_id);
+    $u = $posting['rows'][$animal_id];
+    $medicine_name = $u['item_name'];
+    $transaction_cost = (float)$u['cost'];
+
+    // 2. The treatment
+    $stmt = $conn->prepare("INSERT INTO treatment_transactions
+        (ANIMAL_ID, ITEM_ID, DOSAGE, QUANTITY_USED, TOTAL_COST, TRANSACTION_DATE, REMARKS, CREATED_AT, BATCH_ID, ACCT_TXN_ID, LOCATION_ID)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?)");
+    $stmt->execute([$animal_id, $item_id, $dosage, $quantity, $transaction_cost, $trans_date, $remarks, $batch_id, $posting['txn_id'], $u['location_id']]);
+
+    // 3. Operational cost and book value of the animal
+    $opDesc = "Treatment: " . $medicine_name . " (Qty: " . $quantity . ")";
+    if ($transaction_cost > 0) {
+        $conn->prepare("INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) VALUES (?, ?, ?, ?)")
+             ->execute([$animal_id, $transaction_cost, $opDesc, $trans_date]);
+    }
+    FarmBooks::addBookEntries($conn, [[
+        'animal_id' => $animal_id, 'date' => $trans_date, 'type' => 'medication', 'amount' => $transaction_cost,
+        'txn_id' => $posting['txn_id'], 'source_table' => 'treatment_transactions', 'source_id' => $batch_id, 'notes' => $opDesc,
+    ]]);
+
+    // 4. Audit log
+    $cost_display = number_format($transaction_cost, 2);
+    $logDetails = "Administered $quantity of $medicine_name (Cost: ₱$cost_display, {$posting['txn_no']}) to Animal $animal_tag (ID $animal_id). Dosage: $dosage.";
+    $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
+                    VALUES (?, ?, 'ADD_TREATMENT', 'TREATMENT_TRANSACTIONS', ?, ?)")
+         ->execute([$user_id, $username, $logDetails, $ip_address]);
+
+    $conn->commit();
+    $response['success'] = true;
+    $response['message'] = "Treatment saved! Cost: ₱" . $cost_display;
+
+} catch (Throwable $e) {
+    if (isset($conn) && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
+    if ($posting) {
+        FarmBooks::undoQuietly([$posting['txn_id']], $e->getMessage());
+    }
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] addTreatmentTransaction: ' . $e->getMessage());
+    }
+    $response['message'] = 'Error: ' . ($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage());
 }
 
 echo json_encode($response);
-?>

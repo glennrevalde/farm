@@ -1,8 +1,20 @@
 <?php
 // globalxadminzportal/users.php
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 
 if (!isset($_SESSION['user_id'])) { header('Location: login.php'); exit; }
+if ((int)($_SESSION['is_global'] ?? 0) !== 1) {
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+        header('Content-Type: application/json');
+        echo json_encode(['success' => false, 'message' => 'Only platform super admins can manage users.']);
+        exit;
+    }
+    header('Location: my_farms.php');
+    exit;
+}
 
 require_once '../config/SadminConnection.php';
 date_default_timezone_set('Asia/Manila');
@@ -17,9 +29,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         if ($_POST['action'] === 'toggle_status') {
             $uid = (int)$_POST['user_id'];
             $new_status = (int)$_POST['new_status'];
+            if (!in_array($new_status, [-1, 1], true)) {
+                echo json_encode(['success' => false, 'message' => 'Invalid status.']);
+                exit;
+            }
             
             // Prevent the admin from disabling themselves
-            if ($uid === $_SESSION['user_id'] && $new_status !== 1) {
+            if ($uid === (int)$_SESSION['user_id'] && $new_status !== 1) {
                 echo json_encode(['success' => false, 'message' => 'You cannot disable your own account.']);
                 exit;
             }

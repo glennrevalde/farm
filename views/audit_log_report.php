@@ -8,7 +8,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('audit_log_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // --- 1. CONFIGURATION & INPUTS ---
 $limit = 50; // Records per page
@@ -84,6 +83,10 @@ try {
 
 } catch (Exception $e) {
     $logs = [];
+    $total_records = $total_records ?? 0;
+    $total_pages = $total_pages ?? 0;
+    $users_list = $users_list ?? [];
+    $actions_list = $actions_list ?? [];
     error_log($e->getMessage());
 }
 
@@ -501,7 +504,7 @@ if ($search_term !== '') $active_filters++;
                         <select name="user" class="form-control">
                             <option value="">All Users</option>
                             <?php foreach($users_list as $u): ?>
-                                <option value="<?= $u ?>" <?= $user_filter == $u ? 'selected':'' ?>><?= htmlspecialchars($u) ?></option>
+                                <option value="<?= htmlspecialchars($u) ?>" <?= $user_filter == $u ? 'selected':'' ?>><?= htmlspecialchars($u) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -511,7 +514,7 @@ if ($search_term !== '') $active_filters++;
                         <select name="action" class="form-control">
                             <option value="">All Actions</option>
                             <?php foreach($actions_list as $a): ?>
-                                <option value="<?= $a ?>" <?= $action_filter == $a ? 'selected':'' ?>><?= htmlspecialchars($a) ?></option>
+                                <option value="<?= htmlspecialchars($a) ?>" <?= $action_filter == $a ? 'selected':'' ?>><?= htmlspecialchars($a) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -591,7 +594,7 @@ if ($search_term !== '') $active_filters++;
                                 <div class="td-user"><?= htmlspecialchars($log['USERNAME'] ?? 'System/Guest') ?></div>
                                 <div style="font-size:0.75rem; color:var(--text-muted); font-family:var(--font-mono);">ID: <?= $log['USER_ID'] ?? '-' ?></div>
                             </td>
-                            <td data-label="Action"><span class="badge <?= $badgeClass ?>"><?= $log['ACTION_TYPE'] ?></span></td>
+                            <td data-label="Action"><span class="badge <?= $badgeClass ?>"><?= htmlspecialchars($log['ACTION_TYPE'] ?? '') ?></span></td>
                             <td data-label="Target Table" class="td-table"><?= htmlspecialchars($log['TABLE_NAME']) ?></td>
                             <td data-label="Details" class="td-details"><?= htmlspecialchars($log['ACTION_DETAILS']) ?></td>
                             <td data-label="IP Address" class="td-ip"><?= htmlspecialchars($log['IP_ADDRESS']) ?></td>

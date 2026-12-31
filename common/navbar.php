@@ -2,10 +2,17 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+if (!isset($page)) {
+    $page = '';
+}
+// Links are absolute (from the project root) so the bar works on the farm pages and on the accounting pages
+require_once __DIR__ . '/../config/FarmBooks.php';
+$fpBase = app_base_path();
+$fpBooks = isset($_SESSION['user']) && farm_books_allowed();
 ?>
 
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
-<link rel="icon" type="image/x-icon" href="../common/tab-icon1.ico">
+<link rel="icon" type="image/x-icon" href="<?= htmlspecialchars($fpBase) ?>common/tab-icon1.ico">
 <style>
     /* ─── GLOBALS & NAMESPACED VARIABLES ─── */
     :root {
@@ -70,6 +77,11 @@ if (session_status() === PHP_SESSION_NONE) {
         background: linear-gradient(135deg, #34d399, var(--fp-emerald));
         -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
     }
+    .fp-brand-stack { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+    .fp-brand-farm {
+        font-size: 0.75rem; font-weight: 600; color: var(--fp-text-muted);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px;
+    }
 
     /* ─── NAV LINKS ─── */
     .fp-navbar-menu { display: flex; align-items: center; }
@@ -90,6 +102,19 @@ if (session_status() === PHP_SESSION_NONE) {
         border: 1px solid rgba(16, 185, 129, 0.25);
     }
     .fp-nav-links a.active i { opacity: 1; }
+
+    /* Every tab stays on one line; the tabs get tighter on narrower desktop screens */
+    .fp-nav-container { gap: 1rem; }
+    .fp-nav-links { gap: 3px; }
+    .fp-nav-links a { white-space: nowrap; padding: 0.55rem 0.7rem; font-size: 0.85rem; }
+    .fp-brand-text { white-space: nowrap; }
+    @media (max-width: 1720px) {
+        .fp-nav-container { padding: 0 1.25rem; }
+        .fp-nav-links { gap: 1px; }
+        .fp-nav-links a { padding: 0.5rem 0.5rem; font-size: 0.82rem; gap: 4px; }
+        .fp-brand-text { font-size: 1.2rem; }
+        .fp-brand-farm { max-width: 170px; }
+    }
 
     .fp-mobile-toggle {
         display: none; background: rgba(30, 41, 59, 0.8); border: 1px solid var(--fp-nav-border);
@@ -223,7 +248,7 @@ if (session_status() === PHP_SESSION_NONE) {
     .fp-btn-scheduler:hover { background: #334155; color: white; border-color: #64748b; }
     .fp-notif-empty { padding: 3rem 2rem; text-align: center; color: var(--fp-text-muted); font-style: italic; }
 </style>
-<?php include '../common/loader.php'; ?>
+<?php include __DIR__ . '/loader.php'; ?>
 <div class="fp-msg-overlay" id="fpMessageModal">
     <div class="fp-msg-container">
         <div class="fp-msg-header">
@@ -256,7 +281,7 @@ if (session_status() === PHP_SESSION_NONE) {
         </div>
         <div class="fp-overdue-footer">
             <span class="fp-footer-text"><i class="fa-solid fa-lock" style="color:var(--fp-red);"></i> System access is restricted until these items are addressed.</span>
-            <a href="events_scheduler.php" class="fp-btn-scheduler"><i class="fa-solid fa-calendar-days"></i> View All in Event Scheduler</a>
+            <a href="<?= htmlspecialchars($fpBase) ?>views/events_scheduler.php" class="fp-btn-scheduler"><i class="fa-solid fa-calendar-days"></i> View All in Event Scheduler</a>
         </div>
     </div>
 </div>
@@ -264,31 +289,42 @@ if (session_status() === PHP_SESSION_NONE) {
 
 <nav class="fp-navbar" id="fpNavbar">
     <div class="fp-nav-container">
-        <a href="admin_dashboard.php" class="fp-navbar-brand">
+        <a href="<?= htmlspecialchars($fpBase) ?>views/admin_dashboard.php" class="fp-navbar-brand">
             <div class="fp-brand-icon" style="background: none; box-shadow: none; padding: 0; width: 40px; height: 40px;">
-                <img src="../common/tab-icon1.ico" alt="GATZ SmartFarm Logo" style="width: 40px; height: 40px; object-fit: contain; border-radius: 10px;">
+                <img src="<?= htmlspecialchars($fpBase) ?>common/tab-icon1.ico" alt="GATZ SmartFarm Logo" style="width: 40px; height: 40px; object-fit: contain; border-radius: 10px;">
             </div>
-            <span class="fp-brand-text">GATZ SmartFarm</span>
+            <span class="fp-brand-stack">
+                <span class="fp-brand-text">GATZ SmartFarm</span>
+                <?php if (!empty($_SESSION['active_farm']['farm_name'])): ?>
+                <span class="fp-brand-farm" title="Active farm"><?= htmlspecialchars($_SESSION['active_farm']['farm_name']) ?></span>
+                <?php endif; ?>
+            </span>
         </a>
         <div class="fp-navbar-menu">
             <ul class="fp-nav-links" id="fpNavLinks">
                 <?php  if(isset($_SESSION['user'])): ?>
-                    <li><a href="../views/admin_dashboard.php" class="<?php if($page=='admin_dashboard') echo 'active'; ?>"><i class="fa-solid fa-house"></i> Dashboard</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/admin_dashboard.php" class="<?php if($page=='admin_dashboard') echo 'active'; ?>"><i class="fa-solid fa-house"></i> Dashboard</a></li>
                     <?php if($_SESSION['user']['USER_TYPE'] > 3): ?>
-                    <li><a href="../views/costing_dashboard.php" class="<?php if($page=='costing') echo 'active'; ?>"><i class="fa-solid fa-money-bill-trend-up"></i> Costing</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/costing_dashboard.php" class="<?php if($page=='costing') echo 'active'; ?>"><i class="fa-solid fa-money-bill-trend-up"></i> Costing</a></li>
                     <?php endif; ?>
-                    <li><a href="../views/farm_dashboard.php" class="<?php if($page=='farm') echo 'active'; ?>"><i class="fa-solid fa-tractor"></i> Farm</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/farm_dashboard.php" class="<?php if($page=='farm') echo 'active'; ?>"><i class="fa-solid fa-tractor"></i> Farm</a></li>
                     <?php if($_SESSION['user']['USER_TYPE'] > 3): ?>
-                    <li><a href="../views/analytics_dashboard.php" class="<?php if($page=='analytics') echo 'active'; ?>"><i class="fa-solid fa-chart-line"></i> Analytics</a></li>
-                    <li><a href="../views/reports.php" class="<?php if($page=='reports') echo 'active'; ?>"><i class="fa-solid fa-file-invoice"></i> Reports</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/analytics_dashboard.php" class="<?php if($page=='analytics') echo 'active'; ?>"><i class="fa-solid fa-chart-line"></i> Analytics</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/reports.php" class="<?php if($page=='reports') echo 'active'; ?>"><i class="fa-solid fa-file-invoice"></i> Reports</a></li>
                     <?php endif; ?>
-                    <li><a href="../views/transactions.php" class="<?php if($page=='transactions') echo 'active'; ?>"><i class="fa-solid fa-clipboard-list"></i> Transactions</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/transactions.php" class="<?php if($page=='transactions') echo 'active'; ?>"><i class="fa-solid fa-clipboard-list"></i> Transactions</a></li>
+                    <?php if ($fpBooks): ?>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>accounting/index.php" class="<?php if($page=='accounting') echo 'active'; ?>"><i class="fa-solid fa-calculator"></i> Accounting</a></li>
+                    <?php endif; ?>
                     <?php if($_SESSION['user']['USER_TYPE'] == 4): ?>
-                    <li><a href="../views/settings.php" class="<?php if($page=='settings') echo 'active'; ?>"><i class="fa-solid fa-gear"></i> Settings</a></li>
-                    <li><a href="../views/audit_logs.php" class="<?php if($page=='audit_logs') echo 'active'; ?>"><i class="fa-solid fa-shield-halved"></i> Audit Logs</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/settings.php" class="<?php if($page=='settings') echo 'active'; ?>"><i class="fa-solid fa-gear"></i> Settings</a></li>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>views/audit_logs.php" class="<?php if($page=='audit_logs') echo 'active'; ?>"><i class="fa-solid fa-shield-halved"></i> Audit Logs</a></li>
                 <?php endif; ?>
                 
-                    <li><a href="<?php echo isset($_SESSION['user']) ? '../views/profile.php' : '../globalxadminzportal/login.php'; ?>"
+                    <?php if (!empty($_SESSION['user_id'])): ?>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?>globalxadminzportal/my_farms.php" title="Choose another farm"><i class="fa-solid fa-right-left"></i> Switch Farm</a></li>
+                    <?php endif; ?>
+                    <li><a href="<?= htmlspecialchars($fpBase) ?><?php echo isset($_SESSION['user']) ? 'views/profile.php' : 'globalxadminzportal/login.php'; ?>"
                             class="<?php if($page=='login/register' || $page=='profile') echo 'active'; ?>">
                             <i class="fa-solid fa-user-astronaut"></i> <?php echo isset($_SESSION['user']) ? 'Profile' : 'Login'; ?>
                         </a>
@@ -301,6 +337,7 @@ if (session_status() === PHP_SESSION_NONE) {
 </nav>
 
 <script>
+    const FP_BASE = <?= json_encode($fpBase) ?>;
     /* ─── MESSAGE MODAL CLASS ─── */
     class FarmProMessageModal {
         constructor() {
@@ -389,10 +426,10 @@ if (session_status() === PHP_SESSION_NONE) {
             // 1. Auto-sync pending events that already have transaction records
             const syncFd = new FormData();
             syncFd.append('action', 'auto_sync_status');
-            await fetch('../process/eventManager.php', { method: 'POST', body: syncFd });
+            await fetch(FP_BASE + 'process/eventManager.php', { method: 'POST', body: syncFd });
 
             // 2. Fetch remaining overdue events
-            const response = await fetch('../process/getOverdue.php');
+            const response = await fetch(FP_BASE + 'process/getOverdue.php');
             const events   = await response.json();
 
             const modal          = document.getElementById('fpNotifBlocker');
@@ -452,7 +489,7 @@ if (session_status() === PHP_SESSION_NONE) {
                     ? '<span class="fp-overdue-badge"><i class="fa-solid fa-clock"></i> ' + daysOverdue + 'd overdue</span>'
                     : '<span class="fp-overdue-badge">Due now</span>';
 
-                const resolveUrl = group.targetPage + '?event_ids=' + group.ids.join(',');
+                const resolveUrl = FP_BASE + 'views/' + group.targetPage + '?event_ids=' + group.ids.join(',');
 
                 const showItem = group.itemName !== 'Checkup' && group.itemName !== 'N/A' && group.itemName !== 'none'
                     ? '<span class="fp-tag-badge" style="color:#a78bfa; border-color: rgba(168,85,247,0.3);"><i class="fa-solid fa-box-open"></i> ' + group.itemName + '</span>'

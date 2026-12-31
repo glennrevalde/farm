@@ -9,7 +9,6 @@ $page = "farm";
 include '../security/checkAccess.php';
 checkAccess('event_scheduler');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // 1. Initial Data Load
 $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fetchAll(PDO::FETCH_ASSOC);
@@ -57,7 +56,7 @@ if ($date_from && $date_to) {
 
 if ($search_query) {
     $term = "%$search_query%";
-    $filter_clause .= " AND (a.TAG_NO LIKE ? OR m.SUPPLY_NAME LIKE ? OR vs.SUPPLY_NAME LIKE ? OR v.SUPPLY_NAME LIKE ?) ";
+    $filter_clause .= " AND (a.TAG_NO LIKE ? OR m.name LIKE ? OR vs.name LIKE ? OR v.name LIKE ?) ";
     $params[] = $term; $params[] = $term; $params[] = $term; $params[] = $term;
 }
 
@@ -66,9 +65,9 @@ $count_sql = "SELECT COUNT(*)
               FROM event_schedules e
               JOIN animal_records a ON e.ANIMAL_ID = a.ANIMAL_ID
               LEFT JOIN buildings b ON a.BUILDING_ID = b.BUILDING_ID
-              LEFT JOIN medicines m ON e.ITEM_ID = m.SUPPLY_ID
-              LEFT JOIN vitamins_supplements vs ON e.ITEM_ID = vs.SUPPLY_ID
-              LEFT JOIN vaccines v ON e.ITEM_ID = v.SUPPLY_ID
+              LEFT JOIN items m ON m.id = e.ITEM_ID
+              LEFT JOIN items vs ON vs.id = e.ITEM_ID
+              LEFT JOIN items v ON v.id = e.ITEM_ID
               $filter_clause";
 $count_stmt = $conn->prepare($count_sql);
 $count_stmt->execute($params);
@@ -78,9 +77,9 @@ $total_pages = ceil($total_rows / $limit);
 // 5. MAIN QUERY
 $sql = "SELECT e.*, a.TAG_NO, p.PEN_NAME, b.BUILDING_NAME,
         CASE
-            WHEN e.EVENT_TYPE = 'Medication'  THEN m.SUPPLY_NAME
-            WHEN e.EVENT_TYPE = 'Vitamins'    THEN vs.SUPPLY_NAME
-            WHEN e.EVENT_TYPE = 'Vaccination' THEN v.SUPPLY_NAME
+            WHEN e.EVENT_TYPE = 'Medication'  THEN m.name
+            WHEN e.EVENT_TYPE = 'Vitamins'    THEN vs.name
+            WHEN e.EVENT_TYPE = 'Vaccination' THEN v.name
             ELSE 'N/A'
         END as ITEM_NAME,
         (CASE
@@ -106,9 +105,9 @@ $sql = "SELECT e.*, a.TAG_NO, p.PEN_NAME, b.BUILDING_NAME,
         JOIN animal_records a ON e.ANIMAL_ID = a.ANIMAL_ID
         LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID
         LEFT JOIN buildings b ON a.BUILDING_ID = b.BUILDING_ID
-        LEFT JOIN medicines m ON e.ITEM_ID = m.SUPPLY_ID AND e.EVENT_TYPE = 'Medication'
-        LEFT JOIN vitamins_supplements vs ON e.ITEM_ID = vs.SUPPLY_ID AND e.EVENT_TYPE = 'Vitamins'
-        LEFT JOIN vaccines v ON e.ITEM_ID = v.SUPPLY_ID AND e.EVENT_TYPE = 'Vaccination'
+        LEFT JOIN items m ON m.id = e.ITEM_ID AND e.EVENT_TYPE = 'Medication'
+        LEFT JOIN items vs ON vs.id = e.ITEM_ID AND e.EVENT_TYPE = 'Vitamins'
+        LEFT JOIN items v ON v.id = e.ITEM_ID AND e.EVENT_TYPE = 'Vaccination'
         $filter_clause
         ORDER BY DATE(e.END_DATE) DESC, e.START_DATE ASC
         LIMIT $limit OFFSET $offset";

@@ -8,88 +8,24 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('vitamins_supplements_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+include '../functions/getUsersLocation.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 $supply_id = $_GET['id'] ?? 0;
 
 try {
     if (!$supply_id) throw new Exception("No Supplement ID provided.");
 
-    // 1. Get Supplement Details
-    $stmt = $conn->prepare("
-        SELECT v.*, u.UNIT_NAME, u.UNIT_ABBR 
-        FROM vitamins_supplements v 
-        LEFT JOIN units u ON v.UNIT_ID = u.UNIT_ID 
-        WHERE v.SUPPLY_ID = ?
-    ");
-    $stmt->execute([$supply_id]);
-    $vitamin = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$vitamin) throw new Exception("Supplement not found.");
+    // 1. The item and 2. its stock ledger, from the inventory of the books
+    $ledger_location = isset($_GET['location_id']) && (int)$_GET['location_id'] > 0 ? (int)$_GET['location_id'] : null;
+    if ($USER_LOCATION_ != 1000) {
+        $ledger_location = (int)$USER_LOCATION_;   // a user of one location sees that location's stock only
+    }
+    $item_ledger = farm_item_ledger($conn, 'vitamins', (int)$supply_id, $ledger_location, 'Supplement Administered');
+    if (!$item_ledger) throw new Exception("Supplement not found.");
+    $vitamin = $item_ledger['item'];
     $unit_label = $vitamin['UNIT_ABBR'] ?? 'units';
-
-    // 2. Build Combined Ledger
-    $ledger = [];
-
-    // --- A. Fetch Usages (from vitamins_supplements_transactions) ---
-    try {
-        $u_stmt = $conn->prepare("
-            SELECT 
-                vt.TRANSACTION_DATE AS raw_date,
-                DATE_FORMAT(vt.TRANSACTION_DATE, '%m/%d/%Y %h:%i %p') AS txn_date_fmt,
-                'Supplement Administered' AS txn_type,
-                'Deduct' AS effect,
-                vt.QUANTITY_USED AS qty,
-                CONCAT('Given to Tag: ', COALESCE(ar.TAG_NO, 'Unknown'), 
-                       IF(vt.DOSAGE != '', CONCAT(' (Dosage: ', vt.DOSAGE, ')'), '')) AS remarks
-            FROM vitamins_supplements_transactions vt
-            LEFT JOIN animal_records ar ON vt.ANIMAL_ID = ar.ANIMAL_ID
-            WHERE vt.ITEM_ID = ?
-        ");
-        $u_stmt->execute([$supply_id]);
-        $usages = $u_stmt->fetchAll(PDO::FETCH_ASSOC);
-        $ledger = array_merge($ledger, $usages);
-    } catch (Exception $e) { }
-
-    // --- B. Fetch Adjustments (from inventory_adjustments) ---
-    try {
-        $a_stmt = $conn->prepare("
-            SELECT 
-                TRANSACTION_DATE AS raw_date,
-                DATE_FORMAT(TRANSACTION_DATE, '%m/%d/%Y %h:%i %p') AS txn_date_fmt,
-                CONCAT('Adjustment (', INPUT_MODE, ')') AS txn_type,
-                ADJUSTMENT_TYPE AS effect, 
-                QUANTITY AS qty,
-                CONCAT(REASON, IF(REMARKS != '', CONCAT(' - ', REMARKS), '')) AS remarks
-            FROM inventory_adjustments
-            WHERE CATEGORY = 'vitamin' AND REF_ID = ?
-        ");
-        $a_stmt->execute([$supply_id]);
-        $adjustments = $a_stmt->fetchAll(PDO::FETCH_ASSOC);
-        $ledger = array_merge($ledger, $adjustments);
-    } catch (Exception $e) { }
-
-    // --- C. Fetch Confirmed Purchases (Additions) ---
-    try {
-        $p_stmt = $conn->prepare("
-            SELECT 
-                CREATED_AT AS raw_date,
-                DATE_FORMAT(DATE_OF_PURCHASE, '%m/%d/%Y') AS txn_date_fmt,
-                'Purchase' AS txn_type,
-                'Add' AS effect,
-                (QUANTITY * COALESCE(ITEM_NET_WEIGHT, 1)) AS qty,
-                CONCAT(
-                    'Supplier: ', COALESCE(SUPPLIER, 'N/A'), 
-                    ' | Ref: ', COALESCE(REFERENCE_NO, 'N/A'),
-                    IF(EXPIRATION_DATE IS NOT NULL AND EXPIRATION_DATE != '0000-00-00', CONCAT(' | Exp: ', DATE_FORMAT(EXPIRATION_DATE, '%m/%d/%Y')), '')
-                ) AS remarks
-            FROM items
-            WHERE ITEM_NAME = ? AND STATUS = 1
-        ");
-        $p_stmt->execute([$vitamin['SUPPLY_NAME']]);
-        $purchases = $p_stmt->fetchAll(PDO::FETCH_ASSOC);
-        $ledger = array_merge($ledger, $purchases);
-    } catch (Exception $e) { }
+    $ledger = $item_ledger['rows'];
 
     // 3. Sort Ledger by Date (Newest First)
     usort($ledger, function($a, $b) {

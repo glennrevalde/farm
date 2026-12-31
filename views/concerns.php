@@ -9,7 +9,6 @@ include '../security/checkAccess.php';
 checkAccess('concerns');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
@@ -135,7 +134,7 @@ try {
                         <td><span class="badge <?= $b_class ?>"><?= htmlspecialchars($c['STATUS']) ?></span></td>
                         <td style="text-align:right; white-space: nowrap;">
                             
-                            <button class="action-btn" title="View Details" onclick='openViewModal(<?= json_encode($c) ?>)'><i class="fa-solid fa-eye"></i></button>
+                            <button class="action-btn" title="View Details" onclick='openViewModal(<?= json_encode($c, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP) ?>)'><i class="fa-solid fa-eye"></i></button>
 
                             <?php if($c['STATUS'] == 'Pending'): ?>
                                 <button class="action-btn read" title="Mark as Read" onclick="updateAction(<?= $c['CONCERN_ID'] ?>, 'read')"><i class="fa-solid fa-check-double"></i></button>

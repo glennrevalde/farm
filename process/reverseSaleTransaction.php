@@ -1,13 +1,16 @@
 <?php
 // process/reverseSaleTransaction.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireSuperAdmin();
 
 // User Context
 $user_id = $_SESSION['user']['USER_ID'] ?? 1;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
-$ip = $_SERVER['REMOTE_ADDR'];
+$ip = $_SERVER['REMOTE_ADDR'] ?? '';
 
 try {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -22,14 +25,17 @@ try {
 
     $conn->beginTransaction();
 
-    // 1. Fetch ALL sale transactions that occurred at this exact timestamp
-    $sql = "SELECT s.*, a.TAG_NO 
-            FROM ANIMAL_SALES s
-            LEFT JOIN animal_records a ON s.animal_id = a.ANIMAL_ID
-            WHERE s.sale_date = ?";
-    $stmt = $conn->prepare($sql);
+    // 1. Fetch ALL sale transactions that occurred at this exact timestamp (rows locked; mortality rows,
+    //    transaction_type = 0, belong to reverseMortalityTransaction.php)
+    $stmt = $conn->prepare("SELECT * FROM animal_sales WHERE sale_date = ? AND COALESCE(transaction_type, 1) <> 0 FOR UPDATE");
     $stmt->execute([$target_date]);
     $batch_transactions = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $tagOf = $conn->prepare("SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = ?");
+    foreach ($batch_transactions as &$bt) {
+        $tagOf->execute([$bt['animal_id']]);
+        $bt['TAG_NO'] = $tagOf->fetchColumn();
+    }
+    unset($bt);
 
     if (empty($batch_transactions)) {
         throw new Exception("Batch sale records not found or already reversed.");
@@ -59,8 +65,15 @@ try {
     }
 
     // 3. Delete the sales records for this batch
-    $deleteTrans = $conn->prepare("DELETE FROM ANIMAL_SALES WHERE sale_date = ?");
+    $deleteTrans = $conn->prepare("DELETE FROM animal_sales WHERE sale_date = ? AND COALESCE(transaction_type, 1) <> 0");
     $deleteTrans->execute([$target_date]);
+
+    // 3b. The books: the animals' book values back on Livestock, then the sales receipt / invoice and the cost
+    //     entry voided (refused, and nothing changed, when the money was already deposited or collected)
+    $batches = array_values(array_unique(array_filter(array_column($batch_transactions, 'batch_id'))));
+    $txns = array_merge(array_column($batch_transactions, 'acct_txn_id'), array_column($batch_transactions, 'cost_txn_id'));
+    FarmBooks::reverseBookEntries($conn, 'animal_sales', $batches, null, "Sale reversed ($target_date)");
+    FarmBooks::reverseAll($txns, "Farm sale of $target_date reversed");
 
     // 4. Audit Log
     $summary = "Animals Restored: " . implode(', ', array_unique($animal_tags));
@@ -77,13 +90,15 @@ try {
         'message' => "Sale Reversal Successful! Restored $total_restored_count animals back to Active inventory."
     ]);
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     if (isset($conn) && $conn->inTransaction()) {
         $conn->rollBack();
     }
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] reverseSaleTransaction: ' . $e->getMessage());
+    }
     echo json_encode([
-        'success' => false, 
-        'message' => $e->getMessage()
+        'success' => false,
+        'message' => $e instanceof PDOException ? 'A database error occurred.' : $e->getMessage()
     ]);
 }
-?>

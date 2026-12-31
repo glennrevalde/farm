@@ -1,6 +1,8 @@
 <?php
 // process/get_transfer_data.php
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireFarmMember();
 header('Content-Type: application/json');
 
 $action = $_GET['action'] ?? '';

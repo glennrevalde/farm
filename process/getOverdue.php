@@ -22,9 +22,9 @@ try {
             b.LOCATION_ID,
             l.LOCATION_NAME,
             CASE
-                WHEN e.EVENT_TYPE = 'Medication'  THEN m.SUPPLY_NAME
-                WHEN e.EVENT_TYPE = 'Vitamins'    THEN vs.SUPPLY_NAME
-                WHEN e.EVENT_TYPE = 'Vaccination' THEN v.SUPPLY_NAME
+                WHEN e.EVENT_TYPE = 'Medication'  THEN m.name
+                WHEN e.EVENT_TYPE = 'Vitamins'    THEN vs.name
+                WHEN e.EVENT_TYPE = 'Vaccination' THEN v.name
                 ELSE 'Checkup'
             END AS ITEM_NAME
         FROM event_schedules e
@@ -32,16 +32,30 @@ try {
         LEFT JOIN pens              p  ON a.PEN_ID       = p.PEN_ID
         LEFT JOIN buildings         b  ON p.BUILDING_ID  = b.BUILDING_ID
         LEFT JOIN locations         l  ON b.LOCATION_ID  = l.LOCATION_ID
-        LEFT JOIN medicines         m  ON e.ITEM_ID = m.SUPPLY_ID  AND e.EVENT_TYPE = 'Medication'
-        LEFT JOIN vitamins_supplements vs ON e.ITEM_ID = vs.SUPPLY_ID AND e.EVENT_TYPE = 'Vitamins'
-        LEFT JOIN vaccines          v  ON e.ITEM_ID = v.SUPPLY_ID  AND e.EVENT_TYPE = 'Vaccination'
+        LEFT JOIN items m ON m.id = e.ITEM_ID  AND e.EVENT_TYPE = 'Medication'
+        LEFT JOIN items vs ON vs.id = e.ITEM_ID AND e.EVENT_TYPE = 'Vitamins'
+        LEFT JOIN items v ON v.id = e.ITEM_ID  AND e.EVENT_TYPE = 'Vaccination'
         WHERE e.IS_ACTIVE  = 1
           AND e.STATUS     = 'Pending'
           AND e.START_DATE <= NOW()
+          AND a.IS_ACTIVE  = 1
+          {LOCATION_FILTER}
         ORDER BY e.START_DATE ASC
     ";
 
-    $stmt   = $conn->query($sql);
+    // Only tasks the user can actually resolve: animals still on the farm, in the user's location
+    // (1000 = all locations, same rule as functions/getUsersLocation.php)
+    $params  = [];
+    $userLoc = $_SESSION['user']['LOCATION_ID'] ?? null;
+    if ((string)$userLoc !== '1000') {
+        $sql = str_replace('{LOCATION_FILTER}', 'AND a.LOCATION_ID = ?', $sql);
+        $params[] = $userLoc;
+    } else {
+        $sql = str_replace('{LOCATION_FILTER}', '', $sql);
+    }
+
+    $stmt = $conn->prepare($sql);
+    $stmt->execute($params);
     $events = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     echo json_encode($events);

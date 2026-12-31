@@ -7,7 +7,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('analytics_dashboard');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
 {
@@ -454,7 +453,7 @@ if($_SESSION['user']['USER_TYPE'] < 3)
                 <ul class="metrics-list">
                     <li>Conception &amp; Birth Rates</li>
                     <li>Litter Size &amp; Quality Trends</li>
-                    <li>AI Success Rates</li>
+                    <li>Artificial Insemination Success Rates</li>
                     <li>Breeding Program ROI</li>
                 </ul>
             </div>

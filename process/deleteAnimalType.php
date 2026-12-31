@@ -1,9 +1,11 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_type']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -36,7 +38,7 @@ try {
 
     // 1. FETCH NAME FOR LOGGING AND ERROR MESSAGES
     // We do this first to ensure the ID exists and to get the name for the audit log
-    $name_sql = "SELECT ANIMAL_TYPE_NAME FROM ANIMAL_TYPE WHERE ANIMAL_TYPE_ID = :tid"; 
+    $name_sql = "SELECT ANIMAL_TYPE_NAME FROM animal_type WHERE ANIMAL_TYPE_ID = :tid"; 
     $name_stmt = $conn->prepare($name_sql);
     $name_stmt->execute([':tid' => $animal_type_id]);
     
@@ -44,7 +46,7 @@ try {
     $type_name = $type_row['ANIMAL_TYPE_NAME'] ?? 'ID ' . $animal_type_id;
 
     // 2. HARD DELETE ANIMAL TYPE
-    $sqlDelete = "DELETE FROM ANIMAL_TYPE WHERE ANIMAL_TYPE_ID = :animal_type_id";
+    $sqlDelete = "DELETE FROM animal_type WHERE ANIMAL_TYPE_ID = :animal_type_id";
     $stmt = $conn->prepare($sqlDelete);
     
     // Execute Delete
@@ -59,7 +61,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Permanently Deleted Animal Type: $type_name (ID: $animal_type_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    $log_sql = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES (:user_id, :username, 'HARD_DELETE_ANIMAL_TYPE', 'ANIMAL_TYPE', :details, :ip)";
     
     $log_stmt = $conn->prepare($log_sql);
@@ -92,7 +94,7 @@ try {
     // Check for MySQL Integrity Constraint Violation (Code 1451)
     // This is equivalent to Oracle's ORA-02292 (Child record found)
     if ($e->errorInfo[1] == 1451) {
-        $errorMsg = "Deletion Failed: Animal Type '$type_name' cannot be deleted because it is linked to one or more **Breeds** or **Animal Records**. Please delete all associated records first.";
+        $errorMsg = "Deletion Failed: Animal Type '$type_name' cannot be deleted because it is linked to one or more Breeds or Animal Records. Please delete all associated records first.";
     }
 
     header("Location: $redirect_page?status=error&msg=" . urlencode($errorMsg));

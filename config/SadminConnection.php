@@ -1,30 +1,19 @@
 <?php
-// C:\xampp\htdocs\FarmSystem\config\Database.php
+// config/SadminConnection.php
+//
+// Connection to the CENTRAL database (sadmin_farms): users, farms, assigned_farms,
+// database_connections. Used by the portal (globalxadminzportal/*).
+//
+// Sets $conn for the portal pages. Farm-app code that needs the central database
+// while $conn holds the farm database must call central_db() instead of including
+// this file, so the farm connection is not overwritten.
 
-/* Define specific settings kept for compatibility with the rest of your PHPJabbers script */
-$SETTINGS["USERS"] = ''; 
-$SETTINGS["USERSData"] = ''; 
+require_once __DIR__ . '/Database.php';
+
+/* Kept for compatibility with older code that reads these keys */
+$SETTINGS["USERS"]     = '';
+$SETTINGS["USERSData"] = '';
 $SETTINGS["UserBadge"] = '';
-$SETTINGS["UserName"] = '';
+$SETTINGS["UserName"]  = '';
 
-// Your specific database credentials
-$host = '192.168.1.131';
-$db   = 'sadmin_farms';
-$user = 'pisadmin';
-$pass = 'adminpis';
-$charset = 'utf8mb4';
-
-$dsn = "mysql:host=$host;dbname=$db;charset=$charset";
-$options = [
-    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-    PDO::ATTR_EMULATE_PREPARES   => false,
-];
-
-try {
-    // Creates a PDO object
-    $conn = new PDO($dsn, $user, $pass, $options);
-} catch (\PDOException $e) {
-    die("  Connection failed: " . $e->getMessage());
-}
-?>
+$conn = central_db();

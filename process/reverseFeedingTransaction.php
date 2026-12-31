@@ -1,110 +1,75 @@
 <?php
 // process/reverseFeedingTransaction.php
-session_start();
+//
+// Reverses a whole feeding batch (Super Admin): the feed goes back into the accounting inventory (the
+// posting is voided), the cost comes off the animals' book values, and the feeding rows are removed.
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireSuperAdmin();
 
-// User Context for Audit Log
 $user_id = $_SESSION['user']['USER_ID'] ?? 1;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
-$ip = $_SERVER['REMOTE_ADDR'];
+$ip = $_SERVER['REMOTE_ADDR'] ?? '';
 
 try {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
         throw new Exception("Invalid Request Method.");
     }
-
-    // --- THE FIX: Get the specific batch ID sent from the frontend ---
-    $batch_id = $_POST['batch_id'] ?? null;
-    if (empty($batch_id)) {
+    $batch_id = trim((string)($_POST['batch_id'] ?? ''));
+    if ($batch_id === '') {
         throw new Exception("No Batch ID provided for reversal.");
     }
 
     $conn->beginTransaction();
 
-    // 1. Verify the Batch exists and get its Transaction Date
-    $stmt = $conn->prepare("SELECT TRANSACTION_DATE FROM feed_transactions WHERE BATCH_ID = ? LIMIT 1");
+    // 1. Lock the batch (a second concurrent reversal then finds nothing)
+    $stmt = $conn->prepare("SELECT * FROM feed_transactions WHERE BATCH_ID = ? FOR UPDATE");
     $stmt->execute([$batch_id]);
-    $target_trans = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$target_trans) {
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!$rows) {
         throw new Exception("Batch ID {$batch_id} not found or already reversed.");
     }
-    
-    $trans_date = $target_trans['TRANSACTION_DATE'];
+    $restore_qty = array_sum(array_map(fn($r) => (float)$r['QUANTITY_KG'], $rows));
 
-    // 2. Get Data needed for Restoration (Feed ID, Total Qty, Total Cost, Involved Animals)
-    // We aggregate because a batch might involve multiple animals but (usually) one feed type.
-    $stmt = $conn->prepare("SELECT FEED_ID, SUM(QUANTITY_KG) as total_qty, SUM(TRANSACTION_COST) as total_cost 
-                            FROM feed_transactions 
-                            WHERE BATCH_ID = ? 
-                            GROUP BY FEED_ID");
-    $stmt->execute([$batch_id]);
-    $feed_data = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$feed_data) {
-        throw new Exception("Corrupted transaction data. Cannot reverse.");
+    // 2. Remove the feeding cost booked on each animal, then the records
+    $deleteOp = $conn->prepare("DELETE FROM operational_cost
+                                WHERE animal_id = ? AND datetime_created = ? AND operation_cost = ? AND description LIKE 'Feed:%'
+                                ORDER BY op_cost_id DESC LIMIT 1");
+    foreach ($rows as $r) {
+        if ((float)$r['TRANSACTION_COST'] > 0) {
+            $deleteOp->execute([$r['ANIMAL_ID'], $r['TRANSACTION_DATE'], $r['TRANSACTION_COST']]);
+        }
     }
+    $conn->prepare("DELETE FROM feed_transactions WHERE BATCH_ID = ?")->execute([$batch_id]);
 
-    $feed_id = $feed_data['FEED_ID'];
-    $restore_qty = $feed_data['total_qty'];
-    $restore_cost = $feed_data['total_cost'];
+    // 3. Feed back into stock in the books; the animals' book values follow
+    $res = farm_reverse_usage($conn, 'feed', $rows, "Feeding batch $batch_id reversed", $batch_id);
 
-    // Get list of animals involved to safely delete operational costs
-    $stmt = $conn->prepare("SELECT ANIMAL_ID FROM feed_transactions WHERE BATCH_ID = ?");
-    $stmt->execute([$batch_id]);
-    $animal_ids = $stmt->fetchAll(PDO::FETCH_COLUMN);
-
-    if (empty($animal_ids)) {
-        throw new Exception("No animals linked to this batch.");
-    }
-
-    // 3. Restore Inventory (Quantity & Cost)
-    // We add back the used amount and the value to keep Weighted Average Cost accurate.
-    $updateFeed = $conn->prepare("UPDATE feeds 
-                                  SET TOTAL_WEIGHT_KG = TOTAL_WEIGHT_KG + ?, 
-                                      TOTAL_COST = TOTAL_COST + ?, 
-                                      DATE_UPDATED = NOW() 
-                                  WHERE FEED_ID = ?");
-    $updateFeed->execute([$restore_qty, $restore_cost, $feed_id]);
-
-    // 4. Remove Financial Impact (Operational Cost)
-    // We delete rows matching the specific animals and the exact timestamp of the transaction.
-    $placeholders = implode(',', array_fill(0, count($animal_ids), '?'));
-    
-    // Merge params: [trans_date, animal_id_1, animal_id_2, ...]
-    $op_params = array_merge([$trans_date], $animal_ids);
-    
-    $deleteOp = $conn->prepare("DELETE FROM operational_cost 
-                                WHERE datetime_created = ? 
-                                AND animal_id IN ($placeholders)
-                                AND description LIKE 'Feed:%'"); // Extra safety check
-    $deleteOp->execute($op_params);
-
-    // 5. Delete the Transaction Records
-    $deleteTrans = $conn->prepare("DELETE FROM feed_transactions WHERE BATCH_ID = ?");
-    $deleteTrans->execute([$batch_id]);
-
-    // 6. Audit Log
-    $details = "Reversed Feeding Batch: $batch_id. Restored $restore_qty kg to Feed #$feed_id.";
-    $audit = $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    // 4. Audit Log
+    $details = "Reversed Feeding Batch: $batch_id. Restored " . farm_qty($restore_qty, 'kg') . " to the inventory"
+             . ($res['txns'] ? ' (' . implode(', ', array_map([FarmBooks::class, 'txnNo'], $res['txns'])) . ')' : '') . '.';
+    $audit = $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
                              VALUES (?, ?, 'REVERSE_FEED', 'FEED_TRANSACTIONS', ?, ?)");
     $audit->execute([$user_id, $username, $details, $ip]);
 
     $conn->commit();
-
+    $res = null;    // committed: nothing to undo in the books
     echo json_encode([
-        'success' => true, 
+        'success' => true,
         'message' => "Batch {$batch_id} reversed! Restored " . number_format($restore_qty, 2) . "kg to inventory."
     ]);
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    // the farm side did not save: the stock put back in the books comes out again
+    farm_undo_reversal($res ?? null, $e->getMessage());
     if (isset($conn) && $conn->inTransaction()) {
         $conn->rollBack();
     }
-    echo json_encode([
-        'success' => false, 
-        'message' => $e->getMessage()
-    ]);
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] reverseFeedingTransaction: ' . $e->getMessage());
+    }
+    echo json_encode(['success' => false, 'message' => $e instanceof PDOException ? 'A database error occurred.' : $e->getMessage()]);
 }
-?>

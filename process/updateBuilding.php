@@ -1,10 +1,12 @@
 <?php
 // ../process/updateBuilding.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['building']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -44,7 +46,7 @@ try {
 
     // 1. UPDATE BUILDING
     // Note: Replaced SYSTIMESTAMP with NOW()
-    $sqlUpdate = "UPDATE BUILDINGS SET
+    $sqlUpdate = "UPDATE buildings SET
                     BUILDING_NAME = :building_name,
                     LOCATION_ID = :location_id,
                     UPDATED_AT = NOW() 
@@ -68,7 +70,7 @@ try {
     // Note: In MySQL, if new values are identical to old values, rowCount() returns 0.
     // We check if the ID exists to distinguish between "no changes" and "ID not found".
     if ($stmt->rowCount() == 0) {
-        $checkSql = "SELECT 1 FROM BUILDINGS WHERE BUILDING_ID = :id";
+        $checkSql = "SELECT 1 FROM buildings WHERE BUILDING_ID = :id";
         $checkStmt = $conn->prepare($checkSql);
         $checkStmt->execute([':id' => $building_id]);
         
@@ -80,7 +82,7 @@ try {
 
     // 2. Get Location Name for better logging
     $loc_name = "Unknown Location";
-    $loc_sql = "SELECT LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = :lid";
+    $loc_sql = "SELECT LOCATION_NAME FROM locations WHERE LOCATION_ID = :lid";
     $loc_stmt = $conn->prepare($loc_sql);
     $loc_stmt->execute([':lid' => $location_id]);
     
@@ -91,7 +93,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Updated Building ID $building_id: '$building_name' (New Location: $loc_name)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'UPDATE_BUILDING', 'BUILDINGS', :details, :ip)";

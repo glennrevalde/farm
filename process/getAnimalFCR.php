@@ -1,6 +1,8 @@
 <?php
 // process/get_animal_fcr_data.php
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['fcr_management']);
 header('Content-Type: application/json');
 
 if (!isset($_GET['animal_id']) || !isset($_GET['pen_id'])) {

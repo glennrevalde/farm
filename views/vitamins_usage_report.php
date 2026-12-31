@@ -9,8 +9,8 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('reports');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // =========================================================
 // 1. AJAX HANDLER (For Dropdowns)
@@ -23,17 +23,17 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings' && isset($_GET['loc_id'])) {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['loc_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['loc_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_pens' && isset($_GET['bldg_id'])) {
-            $stmt = $conn->prepare("SELECT PEN_ID, PEN_NAME FROM pens WHERE BUILDING_ID = ? ORDER BY PEN_NAME");
-            $stmt->execute([$_GET['bldg_id']]);
+            $stmt = $conn->prepare("SELECT p.PEN_ID, p.PEN_NAME FROM pens p JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?) ORDER BY p.PEN_NAME");
+            $stmt->execute([(int)$_GET['bldg_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_animals' && isset($_GET['pen_id'])) {
-            $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND IS_ACTIVE = 1 ORDER BY TAG_NO");
-            $stmt->execute([$_GET['pen_id']]);
+            $stmt = $conn->prepare("SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? AND IS_ACTIVE = 1 AND (? = 1000 OR LOCATION_ID = ?) ORDER BY TAG_NO");
+            $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
     } catch (Exception $e) { echo json_encode([]); exit; }
@@ -64,7 +64,7 @@ $display_date_range = ($date_from && $date_to)
 
 // Auto-assign location filter if user is restricted
 if ($USER_LOCATION_ != 1000) {
-    $f_loc = $USER_LOCATION_;
+    $f_loc = $USER_LOCATION_ ?? -1; // no location assigned -> no data
 }
 
 // Fetch Locations for UI
@@ -95,61 +95,12 @@ $grand_total_used = 0;
 $grand_total_cost = 0;
 
 try {
-    // --- A. FETCH CONFIRMED PURCHASES (INWARDS) FROM `items` TABLE ---
-    $purch_params = [];
-    $purch_where = "";
-    
-    if ($date_from && $date_to) {
-        $purch_where .= " AND COALESCE(NULLIF(DATE(i.DATE_OF_PURCHASE), ''), DATE(i.CREATED_AT)) BETWEEN :df AND :dt";
-        $purch_params[':df'] = $q_date_from;
-        $purch_params[':dt'] = $q_date_to;
-    }
-
-    if ($f_loc) {
-        $purch_where .= " AND i.LOCATION_ID = :ploc";
-        $purch_params[':ploc'] = $f_loc;
-    }
-
-    // Specific fetch for Vitamin Item Type (10)
-    $purch_sql = "SELECT 
-                    SUM(COALESCE(i.TOTAL_QTY, (i.QUANTITY * i.ITEM_NET_WEIGHT), i.QUANTITY)) as purchased_qty, 
-                    SUM(i.TOTAL_COST) as purchased_cost 
-                  FROM items i
-                  WHERE i.STATUS = 1 
-                  AND i.ITEM_TYPE_ID = 10
-                  $purch_where";
-    $stmt = $conn->prepare($purch_sql);
-    $stmt->execute($purch_params);
-    $purch_data = $stmt->fetch(PDO::FETCH_ASSOC);
-    $purchased_qty = $purch_data['purchased_qty'] ?? 0;
-    $purchased_cost = $purch_data['purchased_cost'] ?? 0;
-
-    $purch_item_sql = "SELECT 
-                        l.LOCATION_NAME,
-                        i.ITEM_NAME, 
-                        SUM(COALESCE(i.TOTAL_QTY, (i.QUANTITY * i.ITEM_NET_WEIGHT), i.QUANTITY)) as qty, 
-                        SUM(i.TOTAL_COST) as cost 
-                  FROM items i
-                  LEFT JOIN locations l ON i.LOCATION_ID = l.LOCATION_ID
-                  WHERE i.STATUS = 1 
-                  AND i.ITEM_TYPE_ID = 10
-                  $purch_where
-                  GROUP BY l.LOCATION_NAME, i.ITEM_NAME";
-    $stmt = $conn->prepare($purch_item_sql);
-    $stmt->execute($purch_params);
-    $purch_item_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    $purchases_by_item = [];
-    foreach($purch_item_data as $p) {
-        $loc_name = $p['LOCATION_NAME'] ?? 'Unassigned Location';
-        $key = strtolower(trim($loc_name)) . '_' . strtolower(trim($p['ITEM_NAME']));
-        $purchases_by_item[$key] = [
-            'qty' => $p['qty'],
-            'cost' => $p['cost'],
-            'original_name' => $p['ITEM_NAME'],
-            'location_name' => $loc_name
-        ];
-    }
+    // --- A. PURCHASES (INWARDS): bills, item receipts and checks in the books, and the purchase records from before the books ---
+    $purch_filter = ['location_id' => $f_loc ?: null, 'date_from' => ($date_from && $date_to) ? $date_from : null, 'date_to' => ($date_from && $date_to) ? $date_to : null];
+    $purch_summary = farm_purchase_summary($conn, 'vitamins', $purch_filter);
+    $purchased_qty = $purch_summary['qty'];
+    $purchased_cost = $purch_summary['cost'];
+    $purchases_by_item = $purch_summary['by_item'];
 
     // --- B. FETCH USAGE (OUTWARDS) ---
     $where = " WHERE 1=1 ";
@@ -159,7 +110,7 @@ try {
     if ($f_bld) { $where .= " AND bld.BUILDING_ID = :bld"; $params[':bld'] = $f_bld; }
     if ($f_pen) { $where .= " AND p.PEN_ID = :pen"; $params[':pen'] = $f_pen; }
     if ($f_ani) { $where .= " AND a.ANIMAL_ID = :ani"; $params[':ani'] = $f_ani; }
-    if ($q_date_from && $q_date_to) { 
+    if ($date_from && $date_to) { 
         $where .= " AND DATE(vt.TRANSACTION_DATE) BETWEEN :df AND :dt";
         $params[':df'] = $q_date_from; $params[':dt'] = $q_date_to;
     }
@@ -176,28 +127,28 @@ try {
                 COALESCE(bld.BUILDING_NAME, 'Unassigned Building') AS BUILDING_NAME, 
                 COALESCE(p.PEN_NAME, 'Unassigned Pen') AS PEN_NAME, 
                 $select_tag,
-                COALESCE(v.SUPPLY_NAME, 'Deleted Vitamin') AS ITEM_NAME,
+                COALESCE(v.name, 'Deleted Vitamin') AS ITEM_NAME,
                 SUM(vt.QUANTITY_USED) as TOTAL_USED,
                 SUM(vt.TOTAL_COST) as TOTAL_COST,
                 MIN(DATE(vt.TRANSACTION_DATE)) as MIN_DATE,
                 MAX(DATE(vt.TRANSACTION_DATE)) as MAX_DATE
             FROM vitamins_supplements_transactions vt
-            LEFT JOIN vitamins_supplements v ON vt.ITEM_ID = v.SUPPLY_ID
+            LEFT JOIN items v ON v.id = vt.ITEM_ID
             LEFT JOIN animal_records a ON vt.ANIMAL_ID = a.ANIMAL_ID
             LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID
             LEFT JOIN buildings bld ON p.BUILDING_ID = bld.BUILDING_ID
             LEFT JOIN locations loc ON bld.LOCATION_ID = loc.LOCATION_ID
             $where
-            GROUP BY $group_by_clause, v.SUPPLY_NAME
-            ORDER BY loc.LOCATION_NAME, bld.BUILDING_NAME, p.PEN_NAME, v.SUPPLY_NAME";
+            GROUP BY $group_by_clause, v.id, v.name
+            ORDER BY loc.LOCATION_NAME, bld.BUILDING_NAME, p.PEN_NAME, v.name";
 
     $stmt = $conn->prepare($sql);
     $stmt->execute($params);
     $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     foreach ($results as $row) {
-        $header = $row['LOCATION_NAME'] . " ➔ " . $row['BUILDING_NAME'] . " ➔ " . $row['PEN_NAME'];
-        if ($f_ani) { $header .= " ➔ Tag: " . $row['TAG_NO']; }
+        $header = $row['LOCATION_NAME'] . " / " . $row['BUILDING_NAME'] . " / " . $row['PEN_NAME'];
+        if ($f_ani) { $header .= " / Tag: " . $row['TAG_NO']; }
 
         if(!isset($grouped_data[$header])) {
             $grouped_data[$header] = [ 'items' => [], 'sub_used' => 0, 'sub_cost' => 0 ];
@@ -219,38 +170,8 @@ try {
         $grand_total_cost += $row['TOTAL_COST'];
     }
 
-    // --- C. FETCH INVENTORY ADJUSTMENTS ---
-    $adj_params = [];
-    $adj_where = " WHERE ia.CATEGORY = 'vitamin' ";
-    
-    if ($date_from && $date_to) {
-        $adj_where .= " AND DATE(ia.TRANSACTION_DATE) BETWEEN :df AND :dt ";
-        $adj_params[':df'] = $q_date_from;
-        $adj_params[':dt'] = $q_date_to;
-    }
-    
-    if ($f_loc) {
-        $adj_where .= " AND v.LOCATION_ID = :aloc";
-        $adj_params[':aloc'] = $f_loc;
-    }
-
-    $adj_sql = "SELECT 
-                    ia.TRANSACTION_DATE,
-                    DATE_FORMAT(ia.TRANSACTION_DATE, '%m/%d/%Y %h:%i %p') as TRANSACTION_DATE_FMT,
-                    ia.ITEM_NAME,
-                    ia.ADJUSTMENT_TYPE,
-                    ia.QUANTITY,
-                    ia.REASON,
-                    ia.REMARKS,
-                    COALESCE(l.LOCATION_NAME, 'Unassigned') as LOCATION_NAME
-                FROM inventory_adjustments ia
-                LEFT JOIN vitamins_supplements v ON ia.REF_ID = v.SUPPLY_ID
-                LEFT JOIN locations l ON v.LOCATION_ID = l.LOCATION_ID
-                $adj_where
-                ORDER BY ia.TRANSACTION_DATE DESC, ia.ADJUSTMENT_ID DESC";
-    $stmt = $conn->prepare($adj_sql);
-    $stmt->execute($adj_params);
-    $adjustments_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // --- C. OTHER STOCK CHANGES: adjustments, transfers and sales in the books, and the adjustments from before the books ---
+    $adjustments_data = farm_stock_changes($conn, 'vitamins', $purch_filter);
 
     $total_added = 0;
     $total_deducted = 0;
@@ -263,18 +184,8 @@ try {
     }
     $net_adjustments = $total_added - $total_deducted;
 
-    // --- D. FETCH CURRENT WAREHOUSE STOCK ---
-    $stock_params = [];
-    $stock_where = "";
-    if ($f_loc) {
-        $stock_where = " WHERE LOCATION_ID = :sloc";
-        $stock_params[':sloc'] = $f_loc;
-    }
-    $stock_sql = "SELECT SUM(TOTAL_STOCK) as current_stock FROM vitamins_supplements $stock_where";
-    $stmt = $conn->prepare($stock_sql);
-    $stmt->execute($stock_params);
-    $stock_data = $stmt->fetch(PDO::FETCH_ASSOC);
-    $current_stock = $stock_data['current_stock'] ?? 0;
+    // --- D. CURRENT WAREHOUSE STOCK (inventory of the books) ---
+    $current_stock = farm_stock_total($conn, 'vitamins', $f_loc ? (int)$f_loc : null);
 
 } catch (Exception $e) {
     error_log($e->getMessage());
@@ -955,9 +866,9 @@ if ($f_ani !== '') $active_filters++;
     // Auto-load dropdowns based on PHP state
     document.addEventListener('DOMContentLoaded', async () => {
         const loc = document.getElementById('f_loc').value;
-        const bld = "<?= $f_bld ?>";
-        const pen = "<?= $f_pen ?>";
-        const ani = "<?= $f_ani ?>";
+        const bld = <?= json_encode((string)$f_bld) ?>;
+        const pen = <?= json_encode((string)$f_pen) ?>;
+        const ani = <?= json_encode((string)$f_ani) ?>;
 
         if (loc) {
             await loadBuildings(loc, bld);

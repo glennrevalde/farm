@@ -1,7 +1,9 @@
 <?php
 // process/transferGroupProcess.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_transfer']);
 header('Content-Type: application/json');
 
 // --- AUDIT LOG CONTEXT ---
@@ -46,6 +48,11 @@ try {
     $locStmt->execute([$dest_pen_id, $dest_bld_id, $dest_loc_id]);
     $destInfo = $locStmt->fetch(PDO::FETCH_ASSOC);
     
+    // Reject a destination whose pen/building/location do not belong together
+    if (!$destInfo) {
+        throw new Exception("Invalid destination: the selected pen does not belong to the selected building and location.");
+    }
+
     $destString = $destInfo ? "{$destInfo['LOCATION_NAME']} > {$destInfo['BUILDING_NAME']} > {$destInfo['PEN_NAME']}" : "Unknown Destination";
 
     // 3. Perform Updates

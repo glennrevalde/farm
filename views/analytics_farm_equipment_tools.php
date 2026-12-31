@@ -8,50 +8,29 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('farm_equipment_tools_analytics');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
-    // --- 1. KPI: ASSET METRICS ---
-    $kpi_sql = "SELECT 
-                    COUNT(*) as distinct_tools,
-                    COALESCE(SUM(TOTAL_COST), 0) as total_tool_value,
-                    COALESCE(SUM(QUANTITY), 0) as total_units
-                FROM items 
-                WHERE ITEM_TYPE_ID = 4 AND STATUS = 1";
-    $kpi = $conn->query($kpi_sql)->fetch(PDO::FETCH_ASSOC);
+    // Purchases of the category: bills, item receipts and checks in the books (Accounting), and the farm's
+    // purchase records from before it had its books
+    $pa = farm_purchase_analytics($conn, 'Farm Equipment & Tools');
 
-    $avg_cost = ($kpi['total_units'] > 0) 
-        ? ($kpi['total_tool_value'] / $kpi['total_units']) 
+    // --- 1. KPI ---
+    $kpi = ['distinct_tools' => $pa['count'], 'total_tool_value' => $pa['value'], 'total_units' => $pa['units']];
+    $avg_cost = ($kpi['total_units'] > 0)
+        ? ($kpi['total_tool_value'] / $kpi['total_units'])
         : 0;
 
-    // --- 2. CHART: COST DISTRIBUTION ---
-    $dist_sql = "SELECT ITEM_NAME, TOTAL_COST 
-                 FROM items 
-                 WHERE ITEM_TYPE_ID = 4 AND STATUS = 1
-                 ORDER BY TOTAL_COST DESC 
-                 LIMIT 5";
-    $dist_data = $conn->query($dist_sql)->fetchAll(PDO::FETCH_ASSOC);
+    // --- 2. CHART: COST DISTRIBUTION (top 5 items) ---
+    $dist_data = $pa['dist'];
 
-    // --- 3. CHART: ACQUISITION TREND ---
-    $trend_sql = "SELECT 
-                    DATE_FORMAT(CREATED_AT, '%Y-%m') as month_year,
-                    SUM(TOTAL_COST) as cost
-                  FROM items
-                  WHERE ITEM_TYPE_ID = 4 AND STATUS = 1
-                  AND CREATED_AT >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
-                  GROUP BY month_year
-                  ORDER BY month_year ASC";
-    $trend_data = $conn->query($trend_sql)->fetchAll(PDO::FETCH_ASSOC);
+    // --- 3. CHART: SPENDING TREND (last 12 months) ---
+    $trend_data = $pa['trend'];
 
-    // --- 4. CHART: INVENTORY COUNT ---
-    $qty_sql = "SELECT ITEM_NAME, QUANTITY 
-                FROM items 
-                WHERE ITEM_TYPE_ID = 4 AND STATUS = 1
-                ORDER BY QUANTITY DESC 
-                LIMIT 5";
-    $qty_data = $conn->query($qty_sql)->fetchAll(PDO::FETCH_ASSOC);
+    // --- 4. CHART: QUANTITY PURCHASED (top 5 items) ---
+    $qty_data = $pa['qty'];
 
 } catch (Exception $e) {
     error_log("Equipment Analytics Error: " . $e->getMessage());
@@ -226,7 +205,7 @@ try {
             <h1>Farm Equipment <span>Analytics</span></h1>
             <p>Inventory valuation, tool count, and acquisition history.</p>
         </div>
-        <a href="farm_equipment_report.php" class="btn-view"><i class="fa-solid fa-file-invoice"></i> View Detailed Report</a>
+        <a href="equipment_report.php" class="btn-view"><i class="fa-solid fa-file-invoice"></i> View Detailed Report</a>
     </header>
 
     <div class="kpi-grid">

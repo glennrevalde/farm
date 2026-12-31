@@ -3,6 +3,9 @@
 error_reporting(0);
 ini_set('display_errors', 0);
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
+include_once '../functions/getUsersLocation.php';
 
 // =========================================================
 // AJAX HANDLERS FOR CASCADING DROPDOWNS & DATA FETCHING
@@ -14,8 +17,8 @@ if (isset($_GET['action'])) {
 
     try {
         if ($action === 'get_buildings' && isset($_GET['loc_id'])) {
-            $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM BUILDINGS WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME ASC");
-            $stmt->execute([$_GET['loc_id']]);
+            $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME ASC");
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['loc_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
@@ -24,11 +27,12 @@ if (isset($_GET['action'])) {
             $stmt = $conn->prepare("
                 SELECT p.PEN_ID, p.PEN_NAME,
                        (SELECT COUNT(*) FROM animal_records a WHERE a.PEN_ID = p.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold') as ANIMAL_COUNT
-                FROM PENS p 
-                WHERE p.BUILDING_ID = ? 
+                FROM pens p 
+                JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID
+                WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?)
                 ORDER BY p.PEN_NAME ASC
             ");
-            $stmt->execute([$_GET['bld_id']]);
+            $stmt->execute([(int)$_GET['bld_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
@@ -36,13 +40,14 @@ if (isset($_GET['action'])) {
             $loc_id = $_GET['loc_id'] ?? '';
             $bld_id = $_GET['bld_id'] ?? '';
             $pen_id = $_GET['pen_id'] ?? '';
+            if ($USER_LOCATION_ != 1000) { $loc_id = $USER_LOCATION_; }
 
             if (empty($loc_id)) { echo json_encode([]); exit; }
 
             $sql = "SELECT a.ANIMAL_ID, a.TAG_NO, p.PEN_NAME, a.ACQUISITION_COST 
                     FROM animal_records a 
-                    LEFT JOIN PENS p ON a.PEN_ID = p.PEN_ID 
-                    LEFT JOIN BUILDINGS b ON a.BUILDING_ID = b.BUILDING_ID
+                    LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID 
+                    LEFT JOIN buildings b ON a.BUILDING_ID = b.BUILDING_ID
                     WHERE a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold' 
                     AND b.LOCATION_ID = ?";
             $params = [$loc_id];
@@ -67,14 +72,12 @@ if (isset($_GET['action'])) {
 include '../security/checkRole.php';
 $page = "farm";
 include '../common/navbar.php';
-include '../common/chat_support.php';
-include '../functions/getUsersLocation.php';
 
 checkRole(4);
 // Fetch initial locations
 $loc_sql = ($USER_LOCATION_ != 1000) 
-    ? "SELECT * FROM LOCATIONS WHERE LOCATION_ID = :loc_id ORDER BY LOCATION_NAME ASC" 
-    : "SELECT * FROM LOCATIONS ORDER BY LOCATION_NAME ASC";
+    ? "SELECT * FROM locations WHERE LOCATION_ID = :loc_id ORDER BY LOCATION_NAME ASC" 
+    : "SELECT * FROM locations ORDER BY LOCATION_NAME ASC";
 $stmtLoc = $conn->prepare($loc_sql);
 if ($USER_LOCATION_ != 1000) $stmtLoc->execute([':loc_id' => $USER_LOCATION_]);
 else $stmtLoc->execute();
@@ -638,7 +641,7 @@ $locations = $stmtLoc->fetchAll(PDO::FETCH_ASSOC);
         const t = document.createElement('div');
         t.className = 'toast';
         t.style.borderLeft = `4px solid ${type === 'error' ? 'var(--red)' : 'var(--emerald)'}`;
-        t.innerHTML = `${type === 'error' ? '❌' : '✅'} ${msg}`;
+        t.textContent = msg;
         document.getElementById('toastContainer').appendChild(t);
         setTimeout(() => t.remove(), 3500);
     }

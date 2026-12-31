@@ -1,6 +1,8 @@
 <?php
 // views/print_sales_receipt.php
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['sell_animals', 'group_sell_animals', 'animal_sales_report']);
 
 if (!isset($_GET['sale_id'])) die("Sale ID required");
 

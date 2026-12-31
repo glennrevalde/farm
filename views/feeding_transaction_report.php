@@ -8,7 +8,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('feeding_transaction_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 
 // --- 1. GET FILTER INPUTS ---
@@ -30,10 +29,10 @@ try {
             ft.REMARKS,
             ft.BATCH_ID,
             DATE_FORMAT(ft.TRANSACTION_DATE, '%Y-%m-%d %H:%i') as FEED_DATE,
-            f.FEED_NAME,
+            COALESCE(f.name, 'Item no longer listed') AS FEED_NAME,
             ar.TAG_NO
         FROM feed_transactions ft
-        LEFT JOIN feeds f ON ft.FEED_ID = f.FEED_ID
+        LEFT JOIN items f ON f.id = ft.FEED_ID
         LEFT JOIN animal_records ar ON ft.ANIMAL_ID = ar.ANIMAL_ID
         WHERE 1=1";
 
@@ -49,7 +48,7 @@ try {
     // Filter: Search (CASE INSENSITIVE)
     if ($search_term) {
         $search_pattern = "%" . strtolower($search_term) . "%";
-        $sql .= " AND (LOWER(ar.TAG_NO) LIKE :search1 OR LOWER(f.FEED_NAME) LIKE :search2 OR LOWER(ft.REMARKS) LIKE :search3 OR LOWER(ft.BATCH_ID) LIKE :search4)";
+        $sql .= " AND (LOWER(ar.TAG_NO) LIKE :search1 OR LOWER(f.name) LIKE :search2 OR LOWER(ft.REMARKS) LIKE :search3 OR LOWER(ft.BATCH_ID) LIKE :search4)";
         $params[':search1'] = $search_pattern;
         $params[':search2'] = $search_pattern;
         $params[':search3'] = $search_pattern;
@@ -267,7 +266,7 @@ try {
                 
                 <div class="btn-group">
                     <button type="submit" class="btn btn-primary">Apply Filters</button>
-                    <a href="feed_transaction_report.php" class="btn btn-outline">Reset</a>
+                    <a href="feeding_transaction_report.php" class="btn btn-outline">Reset</a>
                 </div>
             </div>
             

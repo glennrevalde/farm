@@ -8,7 +8,7 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('medicine_analytics');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
@@ -22,13 +22,14 @@ try {
                   FROM treatment_transactions";
     $usage = $conn->query($usage_sql)->fetch(PDO::FETCH_ASSOC);
 
-    // Inventory Totals (From medicines table)
-    $inv_sql = "SELECT 
-                    COUNT(*) as active_medicines,
-                    COALESCE(SUM(TOTAL_COST), 0) as inventory_value,
-                    SUM(CASE WHEN TOTAL_STOCK < 20 THEN 1 ELSE 0 END) as low_stock_count
-                FROM medicines";
-    $inv = $conn->query($inv_sql)->fetch(PDO::FETCH_ASSOC);
+    // Inventory totals (inventory of the books)
+    $inv_rows = farm_stock_report($conn, 'medication', ['by_location' => false]);
+    $inv_qty = array_sum(array_column($inv_rows, 'TOTAL_STOCK'));
+    $inv = [
+        'active_medicines' => count($inv_rows),
+        'inventory_value' => array_sum(array_column($inv_rows, 'TOTAL_COST')),
+        'low_stock_count' => count(array_filter($inv_rows, fn($r) => $r['TOTAL_STOCK'] < 20)),
+    ];
 
     // --- 2. CHART: SPENDING TREND (Line) ---
     $trend_sql = "SELECT 
@@ -42,23 +43,21 @@ try {
 
     // --- 3. CHART: TOP MEDICINES BY USAGE (Bar) ---
     $top_meds_sql = "SELECT 
-                        i.ITEM_NAME, 
+                        COALESCE(i.name, 'Item no longer listed') AS ITEM_NAME, 
                         COUNT(tt.TT_ID) as usage_count,
                         SUM(tt.QUANTITY_USED) as total_qty
                      FROM treatment_transactions tt
-                     LEFT JOIN items i ON tt.ITEM_ID = i.ITEM_ID
-                     GROUP BY i.ITEM_NAME
+                     LEFT JOIN items i ON i.id = tt.ITEM_ID
+                     GROUP BY i.id, i.name
                      ORDER BY usage_count DESC
                      LIMIT 5";
     $top_meds = $conn->query($top_meds_sql)->fetchAll(PDO::FETCH_ASSOC);
 
     // --- 4. CHART: INVENTORY VALUE DISTRIBUTION (Pie) ---
-    $stock_val_sql = "SELECT SUPPLY_NAME, TOTAL_COST 
-                      FROM medicines 
-                      WHERE TOTAL_COST > 0
-                      ORDER BY TOTAL_COST DESC 
-                      LIMIT 5";
-    $stock_val = $conn->query($stock_val_sql)->fetchAll(PDO::FETCH_ASSOC);
+    $stock_val = array_values(array_filter(array_map(fn($r) => ['SUPPLY_NAME' => $r['ITEM_NAME'], 'TOTAL_COST' => $r['TOTAL_COST']],
+        farm_stock_report($conn, 'medication', ['by_location' => false])), fn($r) => $r['TOTAL_COST'] > 0));
+    usort($stock_val, fn($a, $b) => $b['TOTAL_COST'] <=> $a['TOTAL_COST']);
+    $stock_val = array_slice($stock_val, 0, 5);
 
     // --- 5. CHART: MOST TREATED ANIMALS (Horizontal Bar) ---
     $sick_animal_sql = "SELECT 
@@ -280,7 +279,7 @@ try {
                 <div class="kpi-title">Low Stock Alerts</div>
                 <div class="kpi-icon"><i class="fa-solid fa-triangle-exclamation"></i></div>
             </div>
-            <div class="kpi-value"><?= number_format($inv['low_stock_count']) ?></div>
+            <div class="kpi-value"><?= number_format((float)$inv['low_stock_count']) ?></div>
             <div class="kpi-sub">Items below 20 units</div>
         </div>
     </div>

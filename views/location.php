@@ -8,7 +8,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('location');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3) {
     echo "<script>alert('Access denied.'); window.location.href = 'admin_dashboard.php';</script>";
@@ -20,7 +19,7 @@ $msg = $_GET['msg'] ?? '';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
-    $sql = "SELECT * FROM LOCATIONS";
+    $sql = "SELECT * FROM locations";
     $stmt = $conn->prepare($sql);
     $stmt->execute();
     $location_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -457,7 +456,7 @@ try {
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
                         <label class="form-label" style="margin:0;">Geographic Details</label>
                         <button type="button" class="btn-gps" onclick="fetchAddressFromCoordinates()" id="fetchAddressBtn" style="padding: 4px 10px; font-size: 11px;">
-                            <i class="fas fa-magic"></i> Auto-Fill
+                            <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Auto-Fill
                         </button>
                     </div>
                     
@@ -530,7 +529,7 @@ try {
     document.addEventListener('DOMContentLoaded', function() {
         // Initialize Toasts from PHP redirect messages
         <?php if (!empty($msg)): ?>
-            showToast("<?= addslashes(urldecode($msg)) ?>", "<?= $status === 'success' ? 'success' : 'error' ?>");
+            showToast(<?= json_encode(htmlspecialchars(urldecode((string)$msg), ENT_QUOTES)) ?>, "<?= $status === 'success' ? 'success' : 'error' ?>");
             window.history.replaceState(null, null, window.location.pathname);
         <?php endif; ?>
     });
@@ -654,7 +653,7 @@ try {
                 document.getElementById('manual_province').value = data.address.state || '';
             }
         } catch (e) { alert('Geocoding service busy. Please try again.'); }
-        btn.innerHTML = '<i class="fas fa-magic"></i> Auto-Fill';
+        btn.innerHTML = '<i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Auto-Fill';
         btn.disabled = false;
     }
 

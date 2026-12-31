@@ -40,7 +40,8 @@ try {
 ?>
 
 <?php if (!empty($upcoming_births)): ?>
-    <style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+<style>
         /* --- Alert Modal Styles --- */
         .ub-modal-overlay {
             position: fixed; top: 0; left: 0; width: 100%; height: 100%;
@@ -114,7 +115,7 @@ try {
     <div id="upcomingBirthsModal" class="ub-modal-overlay">
         <div class="ub-modal">
             <div class="ub-header">
-                <div class="ub-icon">🚨</div>
+                <div class="ub-icon"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i></div>
                 <h2 class="ub-title">Farrowing Alert!</h2>
             </div>
             <p class="ub-desc">
@@ -138,7 +139,7 @@ try {
                     <a href="animal_sow_status.php?location_id=<?= $b['LOCATION_ID'] ?>&building_id=<?= $b['BUILDING_ID'] ?>&animal_id=<?= $b['ANIMAL_ID'] ?>" class="ub-link" title="Click to view/update Sow Status">
                         <div class="ub-item <?= $isUrgent ? 'urgent' : '' ?>">
                             <div>
-                                <div class="ub-tag">Tag: <?= htmlspecialchars($b['TAG_NO']) ?> <span style="font-size: 0.8rem; margin-left: 4px;">🔗</span></div>
+                                <div class="ub-tag">Tag: <?= htmlspecialchars($b['TAG_NO']) ?> <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true" style="font-size: 0.75rem; margin-left: 4px;"></i></div>
                                 <div class="ub-date">Expected: <?= date('M d, Y', strtotime($b['EXPECTED_DATE'])) ?></div>
                             </div>
                             <div class="ub-days <?= $isUrgent ? 'urgent' : '' ?>"><?= $dayText ?></div>

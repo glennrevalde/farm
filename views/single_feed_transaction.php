@@ -9,8 +9,8 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('feeding');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php'; // Included for location restriction
+require_once '../config/FarmBooks.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
@@ -25,12 +25,11 @@ try {
             ft.REMARKS,
             a.TAG_NO,
             p.PEN_NAME,
-            f.FEED_NAME
-        FROM FEED_TRANSACTIONS ft
-        LEFT JOIN ANIMAL_RECORDS a ON ft.ANIMAL_ID = a.ANIMAL_ID
-        LEFT JOIN PENS p ON a.PEN_ID = p.PEN_ID
-        LEFT JOIN FEEDS f ON ft.FEED_ID = f.FEED_ID
-        WHERE f.TOTAL_WEIGHT_KG > 0
+            COALESCE(f.name, 'Item no longer listed') AS FEED_NAME
+        FROM feed_transactions ft
+        LEFT JOIN animal_records a ON ft.ANIMAL_ID = a.ANIMAL_ID
+        LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID
+        LEFT JOIN items f ON f.id = ft.FEED_ID
         ORDER BY ft.TRANSACTION_DATE DESC, ft.FT_ID DESC
         LIMIT 100
     ";
@@ -40,15 +39,15 @@ try {
 
     // 2. Locations (Filtered if user is restricted)
     if ($USER_LOCATION_ != 1000) {
-        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
+        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
         $stmt->execute([$USER_LOCATION_]);
         $locations = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } else {
-        $locations = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $locations = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
     }
     
-    // 3. Feeds
-    $feeds = $conn->query("SELECT FEED_ID, FEED_NAME, TOTAL_WEIGHT_KG, LOCATION_ID FROM FEEDS ORDER BY FEED_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+    // 3. Feeds in stock at each location (accounting inventory, category Feeds & Feeding Supplies)
+    $feeds = farm_stock_shape($conn, 'feed', $USER_LOCATION_, ['item_id' => 'FEED_ID', 'name' => 'FEED_NAME', 'qty' => 'TOTAL_WEIGHT_KG', 'location_id' => 'LOCATION_ID', 'unit' => 'UNIT']);
 
 } catch (Exception $e) {
     echo "<script>console.error('Database Error: " . addslashes($e->getMessage()) . "');</script>";
@@ -335,7 +334,7 @@ try {
                         <?php foreach($transactions_data as $row): ?>
                         <tr>
                             <td data-label="Date & Time" class="date-val"><?php echo $row['FORMATTED_DATE']; ?></td>
-                            <td data-label="Pen Target"><span class="pen-badge"><i class="fa-solid fa-border-all"></i> <?php echo htmlspecialchars($row['PEN_NAME']); ?></span></td>
+                            <td data-label="Pen Target"><span class="pen-badge"><i class="fa-solid fa-border-all"></i> <?php echo htmlspecialchars($row['PEN_NAME'] ?? 'No pen'); ?></span></td>
                             <td data-label="Animal Tag">
                                 <?php if($row['TAG_NO']): ?>
                                     <span class="tag-badge"><i class="fa-solid fa-tag"></i> <?php echo htmlspecialchars($row['TAG_NO']); ?></span>

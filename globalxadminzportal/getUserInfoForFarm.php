@@ -1,97 +1,43 @@
 <?php
-// globalxadminportal/getUserInfoForFarm.php
-session_start();
-error_reporting(0);
-ini_set('display_errors', 0);
-header('Content-Type: application/json');
-
-set_exception_handler(function($e) {
-    echo json_encode(['success' => false, 'message' => 'Server error: ' . $e->getMessage()]);
-    exit;
-});
-
-// Auth check
-if (!isset($_SESSION['user_id'])) {
-    echo json_encode(['success' => false, 'message' => 'Session expired. Please log in again.']);
-    exit;
-}
-
-// ── THE FIX ───────────────────────────────────────────────────────────────────
-// The old version re-queried sadmin_farms with LIMIT 1, which always returned
-// the FIRST assigned farm regardless of what the user selected in my_farms.php.
-// That overwrote $_SESSION['active_farm'] with the wrong farm every time.
+// globalxadminzportal/getUserInfoForFarm.php
 //
-// Correct approach: trust $_SESSION['active_farm'] which was set by
-// my_farms.php's select_farm action when the user explicitly clicked a farm.
-// This file must NEVER re-derive which farm to use from a database query.
-// ─────────────────────────────────────────────────────────────────────────────
-if (
-    !isset($_SESSION['active_farm']['db_name']) ||
-    !isset($_SESSION['active_farm']['farm_id']) ||
-    !isset($_SESSION['active_farm']['farm_name'])
-) {
-    echo json_encode(['success' => false, 'message' => 'No farm selected. Please select a farm first.']);
+// Last hop between the farm picker (my_farms.php) and the farm app.
+// my_farms.php already switched the session to the chosen farm; this page re-validates it
+// (or activates ?farm_id=N) and sends the user to the farm dashboard.
+
+session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
+
+if (empty($_SESSION['user_id'])) {
+    header('Location: login.php');
     exit;
 }
 
-// Read directly from session — do NOT query the DB to re-derive this
-$db_name    = $_SESSION['active_farm']['db_name'];
-$user_email = $_SESSION['email'];
-
-// ── Central DB (only needed if you want to do extra validation) ───────────────
-$conn = null;
-$_sadmin_path = __DIR__ . '/../config/SadminConnection.php';
-if (file_exists($_sadmin_path)) {
-    require_once $_sadmin_path;
-}
-if (!isset($conn) || $conn === null) {
-    try {
-        $conn = new PDO(
-            'mysql:host=192.168.1.131;dbname=sadmin_farms;charset=utf8mb4',
-            'pisadmin', 'adminpis',
-            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
-        );
-    } catch (PDOException $e) {
-        echo json_encode(['success' => false, 'message' => 'Central DB connection failed: ' . $e->getMessage()]);
-        exit;
-    }
-}
-
-// ── Connect to the selected farm's tenant database ────────────────────────────
-try {
-    $farmConn = new PDO(
-        'mysql:host=192.168.1.131;dbname=' . $db_name . ';charset=utf8mb4',
-        'pisadmin', 'adminpis',
-        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
-    );
-} catch (PDOException $e) {
-    echo json_encode(['success' => false, 'message' => 'Farm DB connection failed: ' . $e->getMessage()]);
+$farm_id = (int)($_GET['farm_id'] ?? ($_SESSION['active_farm']['farm_id'] ?? 0));
+if (!$farm_id) {
+    $_SESSION['portal_notice'] = 'Please choose a farm first.';
+    header('Location: my_farms.php');
     exit;
 }
 
-// ── Fetch user from the tenant DB by email ────────────────────────────────────
-// Tenant users table uses UPPERCASE column names (from farm_system.sql).
-$newstmt = $farmConn->prepare("
-    SELECT USER_ID, FULL_NAME, EMAIL, USER_TYPE, CONTACT_INFO, IS_ACTIVE
-    FROM   users
-    WHERE  EMAIL = ?
-    LIMIT  1
-");
-$newstmt->execute([$user_email]);
-$curruser = $newstmt->fetch(PDO::FETCH_ASSOC);
+$alreadyActive = (int)($_SESSION['active_farm']['farm_id'] ?? 0) === $farm_id
+    && (int)($_SESSION['farm_user_central_id'] ?? 0) === (int)$_SESSION['user_id']
+    && !empty($_SESSION['user']['USER_ID']);
 
-if (!$curruser) {
-    echo json_encode(['success' => false, 'message' => 'Your account was not found in this farm. Contact your farm administrator.']);
+if ($alreadyActive) {
+    $type = (int)($_SESSION['user']['USER_TYPE'] ?? 1);
+    header('Location: ' . ($type === 1 ? '../views/new_user.php' : '../views/admin_dashboard.php'));
     exit;
 }
 
-if ((int)$curruser['IS_ACTIVE'] !== 1) {
-    echo json_encode(['success' => false, 'message' => 'Your account in this farm is pending activation by the farm administrator.']);
+$r = activateFarmSession($conn, (int)$_SESSION['user_id'], $farm_id);
+if (!$r['ok']) {
+    $_SESSION['portal_notice'] = $r['message'];
+    header('Location: my_farms.php');
     exit;
 }
 
-// ── Store tenant user in session and redirect ─────────────────────────────────
-$_SESSION['user'] = $curruser;
-
-header('Location: ../views/admin_dashboard.php');
+header('Location: ' . $r['redirect']);
 exit;

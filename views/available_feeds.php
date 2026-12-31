@@ -8,25 +8,19 @@ include '../security/checkAccess.php';
 checkAccess('feeding');
 $page="transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     // 1. Fetch Locations
-    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC";
+    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC";
     $stmt = $conn->prepare($locations_sql);
     $stmt->execute();
     $locations_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 2. Fetch All Feeds
-    $feeds_sql = "SELECT f.FEED_ID, f.FEED_NAME, f.TOTAL_WEIGHT_KG, f.LOCATION_ID, l.LOCATION_NAME
-                  FROM FEEDS f 
-                  LEFT JOIN LOCATIONS l ON f.LOCATION_ID = l.LOCATION_ID 
-                  ORDER BY f.FEED_NAME ASC";
-    $stmt = $conn->prepare($feeds_sql);
-    $stmt->execute();
-    $feeds_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // Stock of the feeds in the inventory of the books, per location
+    $feeds_data = farm_stock_report($conn, 'feed', ['by_location' => true]);
 
 } catch (Exception $e) {
     echo "<script>console.error('Database Error: " . addslashes($e->getMessage()) . "');</script>";
@@ -149,6 +143,7 @@ try {
             .action-grid { grid-template-columns: 1fr; }
         }
     </style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
 </head>
 <body>
     <div class="container">
@@ -163,23 +158,25 @@ try {
                 <p>Manage feed inventory and view consumption history.</p>
             </div>
             <div class="header-actions">
-                <a href="purch_feeds_feeding.php" class="add-btn">
+                <?php if (farm_books_allowed()): ?>
+                <a href="<?= htmlspecialchars(farm_books_url('vend.receive_items')) ?>" class="add-btn">
                     <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
-                    Add New Feed (Stock)
+                    Receive Feeds (Accounting)
                 </a>
+                <?php endif; ?>
             </div>
         </div>
 
         <div class="action-grid">
             <a href="single_feed_transaction.php" class="action-card bg-single">
-                <div class="action-icon">🍽️</div>
+                <div class="action-icon"><i class="fa-solid fa-bowl-food" aria-hidden="true"></i></div>
                 <div class="action-content">
                     <h3>Individual Feeding</h3>
                     <p>Record feed for a specific animal (e.g., Sow/Boar).</p>
                 </div>
             </a>
             <a href="group_feed_transaction.php" class="action-card bg-group">
-                <div class="action-icon">👥</div>
+                <div class="action-icon"><i class="fa-solid fa-users" aria-hidden="true"></i></div>
                 <div class="action-content">
                     <h3>Group Feeding</h3>
                     <p>Batch feed entire pens (e.g., Growers/Fatteners).</p>
@@ -268,7 +265,7 @@ try {
                             <?php endif; ?>
                         </td>
                         <td style="text-align:center;">
-                            <a href="viewFeedsLedger.php?feed_id=<?php echo $feed['FEED_ID']; ?>" class="btn-view-ledger">
+                            <a href="viewFeedsLedger.php?feed_id=<?php echo $feed['FEED_ID']; ?>&location_id=<?php echo (int)$feed['LOCATION_ID']; ?>" class="btn-view-ledger">
                                 <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
                                 View Ledger
                             </a>

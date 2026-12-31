@@ -5,9 +5,10 @@ ini_set('display_errors', 0);
 $page = "transactions"; 
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 include '../security/checkAccess.php';
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $batches = [];
 $message = "";
@@ -15,17 +16,28 @@ $message = "";
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
-    // FETCH ALL BATCHES for the dropdown
-    // We group by sale_date to identify batches, filtering by transaction_type = 0
-    $sql = "SELECT 
-                s.sale_date,
-                COUNT(s.sale_id) as record_count,
-                GROUP_CONCAT(DISTINCT s.notes SEPARATOR ' | ') as remarks
-            FROM animal_sales s
-            WHERE s.transaction_type = 0
-            GROUP BY s.sale_date
-            ORDER BY s.sale_date DESC 
-            LIMIT 100"; 
+    // FETCH ALL BATCHES for the dropdown (a group entry by its batch id, older rows by their date and time):
+    //   'mortality' = group mortality (mortality_records), 'sales' = older mortality rows kept in animal_sales
+    $sql = "SELECT * FROM (
+                SELECT 'mortality' AS src,
+                       COALESCE(m.batch_id, CONCAT('date:', m.mortality_date)) AS batch_key,
+                       MIN(m.mortality_date) AS sale_date,
+                       COUNT(m.mortality_id) AS record_count,
+                       CONVERT(GROUP_CONCAT(DISTINCT m.loss_reason SEPARATOR ' | ') USING utf8mb4) AS remarks
+                FROM mortality_records m
+                GROUP BY batch_key
+                UNION ALL
+                SELECT 'sales' AS src,
+                       CONCAT('date:', s.sale_date),
+                       s.sale_date,
+                       COUNT(s.sale_id),
+                       CONVERT(GROUP_CONCAT(DISTINCT s.notes SEPARATOR ' | ') USING utf8mb4)
+                FROM animal_sales s
+                WHERE s.transaction_type = 0
+                GROUP BY s.sale_date
+            ) b
+            ORDER BY b.sale_date DESC, b.batch_key DESC
+            LIMIT 100";
 
     $stmt = $conn->prepare($sql);
     $stmt->execute();
@@ -223,8 +235,8 @@ try {
                     <select id="batchSelect" class="form-select" onchange="handleBatchSelection()">
                         <option value="">-- Choose a Batch to Reverse --</option>
                         <?php foreach($batches as $b): ?>
-                            <option value="<?= htmlspecialchars($b['sale_date']) ?>">
-                                <?= date('M d, Y - h:i A', strtotime($b['sale_date'])) ?>
+                            <option value="<?= htmlspecialchars($b['src'] . '|' . $b['batch_key']) ?>">
+                                <?= date('M d, Y - h:i A', strtotime($b['sale_date'])) ?>, <?= (int)$b['record_count'] ?> animal<?= (int)$b['record_count'] === 1 ? '' : 's' ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
@@ -289,7 +301,7 @@ try {
         }
 
         // Find data in JS array
-        const batch = batchData.find(b => String(b.sale_date) === String(selectedDate));
+        const batch = batchData.find(b => (b.src + '|' + b.batch_key) === String(selectedDate));
 
         if (batch) {
             // Format Date
@@ -318,8 +330,10 @@ try {
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Processing...';
 
+        const sep = selectedDate.indexOf('|');
         const fd = new FormData();
-        fd.append('batch_date', selectedDate);
+        fd.append('source', selectedDate.substring(0, sep));
+        fd.append('batch_key', selectedDate.substring(sep + 1));
 
         fetch('../process/reverseMortalityTransaction.php', {
             method: 'POST',

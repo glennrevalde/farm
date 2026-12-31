@@ -1,7 +1,9 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['concerns']);
 
 try {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') throw new Exception("Invalid request.");

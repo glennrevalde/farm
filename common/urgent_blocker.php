@@ -1,3 +1,4 @@
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
 <style>
     /* ─────────────────────────────────────────
        urgent_blocker.php  — inline include
@@ -120,8 +121,8 @@
     <div class="notif-card">
 
         <div class="notif-header">
-            <span class="notif-bell">🔔</span>
-            <h2 class="notif-title">Attention Requiresssd</h2>
+            <span class="notif-bell"><i class="fa-solid fa-bell" aria-hidden="true"></i></span>
+            <h2 class="notif-title">Attention Required</h2>
             <p class="notif-subtitle">
                 <strong id="overdueGroupCount">0</strong> overdue task batch(es) —
                 <strong id="overdueCount">0</strong> animal(s) affected.
@@ -134,10 +135,10 @@
 
         <div class="notif-footer">
             <span class="footer-text">
-                🔒 System access is restricted until these items are addressed.
+                System access is restricted until these items are addressed.
             </span>
             <a href="events_scheduler.php" class="btn-scheduler">
-                📅 View All in Event Scheduler
+                <i class="fa-regular fa-calendar-days" aria-hidden="true"></i> View All in Event Scheduler
             </a>
         </div>
 
@@ -251,7 +252,7 @@ async function fetchOverdueEvents() {
                 (Date.now() - new Date(group.earliestDue).getTime()) / 86400000
             );
             const overdueText = daysOverdue > 0
-                ? `<span class="overdue-badge">⏰ ${daysOverdue}d overdue</span>`
+                ? `<span class="overdue-badge">${daysOverdue}d overdue</span>`
                 : `<span class="overdue-badge">Due now</span>`;
 
             const row = document.createElement('div');
@@ -264,11 +265,11 @@ async function fetchOverdueEvents() {
                         ${overdueText}
                     </div>
                     <div class="item-meta">
-                        <span class="tag-badge">🐷 ${group.tags.length} animal(s)</span>
-                        <span>🏠 ${group.penName}</span>
-                        <span style="color:#64748b;">📍 ${group.buildingName}</span>
+                        <span class="tag-badge">${group.tags.length} animal(s)</span>
+                        <span>Pen: ${group.penName}</span>
+                        <span style="color:#64748b;">Building: ${group.buildingName}</span>
                         ${group.itemName !== '—' && group.itemName !== 'N/A'
-                            ? `<span style="color:#a78bfa;">💊 ${group.itemName}</span>`
+                            ? `<span style="color:#a78bfa;">Item: ${group.itemName}</span>`
                             : ''}
                     </div>
                     <div style="margin-top:6px; font-size:0.78rem; color:#64748b;">
@@ -277,7 +278,7 @@ async function fetchOverdueEvents() {
                 </div>
                 <a href="${group.targetPage}?event_ids=${group.ids.join(',')}"
                    class="btn-resolve">
-                    Resolve ➜
+                    Resolve
                 </a>
             `;
             list.appendChild(row);
@@ -291,7 +292,7 @@ async function fetchOverdueEvents() {
 }
 
 function getIcon(type) {
-    return { Medication: '💊', Vitamins: '🍃', Vaccination: '💉', Checkup: '🩺' }[type] || '📅';
+    return { Medication: '<i class="fa-solid fa-kit-medical" aria-hidden="true"></i>', Vitamins: '<i class="fa-solid fa-leaf" aria-hidden="true"></i>', Vaccination: '<i class="fa-solid fa-syringe" aria-hidden="true"></i>', Checkup: '<i class="fa-solid fa-stethoscope" aria-hidden="true"></i>' }[type] || '<i class="fa-regular fa-calendar-days" aria-hidden="true"></i>';
 }
 function getTargetPage(type) {
     return {

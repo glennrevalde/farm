@@ -1,9 +1,12 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['location']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -37,15 +40,20 @@ try {
 
     // 1. FETCH LOCATION NAME FOR LOGGING AND ERROR MESSAGES
     // We execute this first to ensure the ID exists and to get the name for the audit log
-    $name_sql = "SELECT LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = :lid";
+    $name_sql = "SELECT LOCATION_NAME FROM locations WHERE LOCATION_ID = :lid";
     $name_stmt = $conn->prepare($name_sql);
     $name_stmt->execute([':lid' => $location_id]);
     
     $location_row = $name_stmt->fetch(PDO::FETCH_ASSOC);
     $location_name = $location_row['LOCATION_NAME'] ?? 'ID ' . $location_id;
 
+    // 1b. Stock still kept at the location in the books must be used, moved or adjusted in Accounting first
+    if (farm_location_stock($conn, (int)$location_id) > 0.00001) {
+        throw new Exception("Location '$location_name' still has stock in the inventory (Accounting). Transfer or adjust that stock first, then delete the location.");
+    }
+
     // 2. HARD DELETE LOCATION (Permanent removal)
-    $sqlDelete = "DELETE FROM LOCATIONS WHERE LOCATION_ID = :location_id";
+    $sqlDelete = "DELETE FROM locations WHERE LOCATION_ID = :location_id";
     $stmt = $conn->prepare($sqlDelete);
     $stmt->execute([':location_id' => $location_id]);
 
@@ -59,7 +67,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Permanently Deleted Location: $location_name (ID: $location_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'HARD_DELETE_LOCATION', 'LOCATIONS', :details, :ip)";
@@ -80,6 +88,13 @@ try {
     // 4. COMMIT EVERYTHING
     $conn->commit();
 
+    // Its inventory site in the books is made inactive (its history stays)
+    try {
+        FarmBooks::retireSite((int)$location_id);
+    } catch (Throwable $e) {
+        error_log('[FarmSystem] inventory site of the deleted location: ' . $e->getMessage());
+    }
+
     // Redirect Success
     header("Location: $redirect_page?status=success&msg=" . urlencode("Location '$location_name' permanently deleted successfully."));
     exit;
@@ -95,7 +110,7 @@ try {
     // Check for MySQL Integrity Constraint Violation (Code 1451)
     // This corresponds to Oracle's ORA-02292 (Child record found)
     if ($e->errorInfo[1] == 1451) {
-        $errorMsg = "Deletion Failed: Location '$location_name' cannot be deleted because it is linked to one or more **Buildings**. Please delete all associated Buildings first.";
+        $errorMsg = "Deletion Failed: Location '$location_name' cannot be deleted because it is still used by buildings, animal records, inventory (feeds, medicines, vaccines, vitamins) or transaction history. Please move or delete those records first.";
     }
 
     // Redirect Error

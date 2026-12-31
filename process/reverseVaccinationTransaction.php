@@ -1,103 +1,91 @@
 <?php
 // process/reverseVaccinationTransaction.php
-session_start();
+//
+// Reverses a vaccination batch (all records of one date and time, Super Admin): the vaccines go back into the
+// accounting inventory, the costs come off the animals' operational costs and book values, and the records are
+// removed. The service fees are farm records only and simply go with the records.
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireSuperAdmin();
 
-// User Context
 $user_id = $_SESSION['user']['USER_ID'] ?? 1;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
-$ip = $_SERVER['REMOTE_ADDR'];
+$ip = $_SERVER['REMOTE_ADDR'] ?? '';
 
 try {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
         throw new Exception("Invalid Request Method.");
     }
-
-    // --- THE FIX: Get the target batch date sent from the frontend ---
-    $target_date = $_POST['batch_date'] ?? null;
-    if (empty($target_date)) {
-        throw new Exception("No target batch timestamp provided for reversal.");
+    // the batch: its batch id (group entries), or the date and time of a record made without one (single entries and
+    // records from before batch ids); batch_date alone (older callers) still means every record of that date and time
+    $batch_key = trim((string)($_POST['batch_key'] ?? ''));
+    $target_date = trim((string)($_POST['batch_date'] ?? ''));
+    if ($batch_key !== '') {
+        if (strpos($batch_key, 'date:') === 0) {
+            $target_date = substr($batch_key, 5);
+            $where = "BATCH_ID IS NULL AND VACCINATION_DATE = ?";
+            $whereParams = [$target_date];
+        } else {
+            $where = 'BATCH_ID = ?';
+            $whereParams = [$batch_key];
+        }
+    } elseif ($target_date !== '') {
+        $where = "VACCINATION_DATE = ?";
+        $whereParams = [$target_date];
+    } else {
+        throw new Exception("No batch selected for reversal.");
     }
 
     $conn->beginTransaction();
 
-    // 1. Fetch ALL transactions that occurred at this exact timestamp
-    $sql = "SELECT v.*, vac.SUPPLY_NAME, a.TAG_NO 
-            FROM vaccination_records v
-            LEFT JOIN vaccines vac ON v.ITEM_ID = vac.SUPPLY_ID
-            LEFT JOIN animal_records a ON v.ANIMAL_ID = a.ANIMAL_ID
-            WHERE v.VACCINATION_DATE = ?";
-    $stmt = $conn->prepare($sql);
-    $stmt->execute([$target_date]);
-    $batch_transactions = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
+    // 1. Every record of this date and time (locked)
+    $batch_transactions = farm_lock_usage($conn, 'vaccination', $where, $whereParams);
     if (empty($batch_transactions)) {
         throw new Exception("Batch records not found or already reversed.");
     }
+    $target_date = (string)$batch_transactions[0]['VACCINATION_DATE'];
 
-    $total_restored_count = count($batch_transactions);
+    // 2. Operational costs and the records
+    $deleteOp = $conn->prepare("DELETE FROM operational_cost WHERE animal_id = ? AND datetime_created = ? AND description LIKE 'Vaccin%'
+                               ORDER BY op_cost_id DESC LIMIT 1");
     $restored_items = [];
     $animal_tags = [];
-
-    // Prepared statements for the loop
-    // Note: VACCINATION_COST (Service Fee) is NOT restored to inventory value, only VACCINE_COST is.
-    $updateInv = $conn->prepare("UPDATE vaccines 
-                                 SET TOTAL_STOCK = TOTAL_STOCK + ?, 
-                                     TOTAL_COST = TOTAL_COST + ?, 
-                                     DATE_UPDATED = NOW() 
-                                 WHERE SUPPLY_ID = ?");
-
-    // Important: Added 'description LIKE' safety check
-    $deleteOp = $conn->prepare("DELETE FROM operational_cost 
-                                WHERE animal_id = ? 
-                                AND datetime_created = ?
-                                AND description LIKE 'Vaccin%'");
-
-    // 2. Process each transaction in the batch
     foreach ($batch_transactions as $trans) {
-        $item_id = $trans['ITEM_ID'];
-        $restore_qty = $trans['QUANTITY'];
-        $restore_val = $trans['VACCINE_COST']; 
-        $animal_id = $trans['ANIMAL_ID'];
-
-        // A. Restore Inventory
-        $updateInv->execute([$restore_qty, $restore_val, $item_id]);
-
-        // B. Remove Financial Impact from operational_cost
-        $deleteOp->execute([$animal_id, $target_date]);
-
-        // Track for logs
-        $restored_items[] = $trans['SUPPLY_NAME'];
+        $deleteOp->execute([$trans['ANIMAL_ID'], $trans['VACCINATION_DATE']]);
+        $restored_items[] = $trans['ITEM_NAME'];
         $animal_tags[] = $trans['TAG_NO'];
     }
+    $conn->prepare("DELETE FROM vaccination_records WHERE $where")->execute($whereParams);
 
-    // 3. Delete the transaction records for this batch
-    $deleteTrans = $conn->prepare("DELETE FROM vaccination_records WHERE VACCINATION_DATE = ?");
-    $deleteTrans->execute([$target_date]);
+    // 3. The vaccines back into stock in the books; the animals' book values follow
+    $res = farm_reverse_usage($conn, 'vaccination', $batch_transactions, "Vaccination batch $target_date reversed", 'VAC-' . date('YmdHis', strtotime($target_date)));
 
-    // 4. Audit Log
-    $summary = "Restored: " . implode(', ', array_unique($restored_items)) . " for Animals: " . implode(', ', array_unique($animal_tags));
-    $details = "Batch Reversal at $target_date. Removed $total_restored_count vaccination records. $summary";
-    
-    $audit = $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
-                             VALUES (?, ?, 'REVERSE_BATCH_VACCINE', 'VACCINATION_RECORDS', ?, ?)");
-    $audit->execute([$user_id, $username, $details, $ip]);
+    // 4. Audit log
+    $total_restored_count = count($batch_transactions);
+    $summary = "Restored: " . implode(', ', array_unique($restored_items)) . " for Animals: " . implode(', ', array_unique(array_filter($animal_tags)))
+             . ($res['txns'] ? ' (' . implode(', ', array_map([FarmBooks::class, 'txnNo'], $res['txns'])) . ')' : '');
+    $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
+                    VALUES (?, ?, 'REVERSE_BATCH_VACCINE', 'VACCINATION_RECORDS', ?, ?)")
+         ->execute([$user_id, $username, "Batch Reversal at $target_date. Removed $total_restored_count vaccination records. $summary", $ip]);
 
     $conn->commit();
-
+    $res = null;    // committed: nothing to undo in the books
     echo json_encode([
-        'success' => true, 
-        'message' => "Batch Reversal Successful! Removed $total_restored_count vaccination records and restored inventory."
+        'success' => true,
+        'message' => "Batch Reversal Successful! Removed $total_restored_count vaccination records and restored inventory.",
     ]);
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    // the farm side did not save: the stock put back in the books comes out again
+    farm_undo_reversal($res ?? null, $e->getMessage());
     if (isset($conn) && $conn->inTransaction()) {
         $conn->rollBack();
     }
-    echo json_encode([
-        'success' => false, 
-        'message' => $e->getMessage()
-    ]);
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] reverseVaccinationTransaction: ' . $e->getMessage());
+    }
+    echo json_encode(['success' => false, 'message' => $e instanceof PDOException ? 'A database error occurred.' : $e->getMessage()]);
 }
-?>

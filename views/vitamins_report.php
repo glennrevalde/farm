@@ -7,7 +7,7 @@ $page = "reports";
 include '../security/checkAccess.php';
 checkAccess('vitamins_supplements_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // --- 1. GET FILTER INPUTS ---
 $date_from    = $_GET['date_from'] ?? '';
@@ -18,43 +18,15 @@ $search_term  = trim($_GET['search'] ?? '');
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
-    // --- 2. BUILD SQL QUERY ---
-    // Fetch items from vitamins_supplements table
-    $sql = "SELECT 
-            v.SUPPLY_ID,
-            v.SUPPLY_NAME,
-            v.TOTAL_STOCK,
-            v.TOTAL_COST,
-            DATE_FORMAT(v.EXPIRATION_DATE, '%m/%d/%Y') as EXPIRATION_DATE_FMT,
-            v.DATE_CREATED,
-            DATE_FORMAT(v.DATE_UPDATED, '%m/%d/%Y %h:%i %p') as DATE_UPDATED_FMT,
-            v.UNIT_ID,
-            u.UNIT_NAME
-        FROM vitamins_supplements v
-        LEFT JOIN units u ON v.UNIT_ID = u.UNIT_ID
-        WHERE 1=1";
-
-    $params = [];
-
-    // Filter: Date Updated Range
-    if ($date_from && $date_to) {
-        $sql .= " AND v.DATE_UPDATED BETWEEN :date_from AND :date_to";
-        $params[':date_from'] = $date_from . ' 00:00:00';
-        $params[':date_to']   = $date_to . ' 23:59:59';
-    }
-
-    // Filter: Search (CASE INSENSITIVE)
-    if ($search_term) {
-        $search_pattern = "%" . strtolower($search_term) . "%";
-        $sql .= " AND LOWER(v.SUPPLY_NAME) LIKE :search";
-        $params[':search'] = $search_pattern;
-    }
-
-    $sql .= " ORDER BY v.SUPPLY_NAME ASC"; 
-
-    $stmt = $conn->prepare($sql);
-    $stmt->execute($params);
-    $raw_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // --- 2. STOCK ---
+    // Stock of the inventory in the books (the farm's stock tables were replaced by it)
+    $raw_data = farm_stock_report($conn, 'vitamins', [
+        'location_id' => null,
+        'date_from'   => ($date_from && $date_to) ? $date_from : null,
+        'date_to'     => ($date_from && $date_to) ? $date_to : null,
+        'search'      => $search_term,
+        'by_location' => false,
+    ]);
 
     // --- 3. PROCESS DATA & STATS ---
     $vitamins = [];

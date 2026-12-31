@@ -6,7 +6,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('sow_cards');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // --- 1. INITIALIZE VARIABLES ---
 $locations = [];
@@ -484,7 +483,7 @@ try {
         
         <div class="modal-body">
             <div class="info-box">
-                <div style="font-weight:700; margin-bottom:6px;"><i class="fa-solid fa-wand-magic-sparkles"></i> Auto-Tagging Enabled</div>
+                <div style="font-weight:700; margin-bottom:6px;"><i class="fa-solid fa-tags" aria-hidden="true"></i> Auto-Tagging Enabled</div>
                 Saving this record will automatically create individual animal records for all <strong>Active (Alive)</strong> piglets.<br>
                 <div style="margin-top:8px;"><strong>Tag Format:</strong> <code>[SOW TAG]-P[PARITY]-[#]</code></div>
             </div>
@@ -607,7 +606,7 @@ try {
                         <td data-label="Dead" style="color:var(--red); font-weight:700;">${row.DEAD_COUNT}</td>
                         <td data-label="Mummified" style="color:var(--purple); font-weight:700;">${row.MUMMIFIED_COUNT}</td>
                         <td data-label="Edit" style="text-align:right;">
-                            <button class="btn-edit" onclick='openEditModal(${JSON.stringify(row)})'><i class="fa-solid fa-pen-to-square"></i></button>
+                            <button class="btn-edit" data-row="${encodeURIComponent(JSON.stringify(row))}" onclick="openEditModal(JSON.parse(decodeURIComponent(this.dataset.row)))"><i class="fa-solid fa-pen-to-square"></i></button>
                         </td>
                     </tr>
                 `;

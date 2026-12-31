@@ -1,179 +1,114 @@
 <?php
 // process/addVaccination.php
-session_start();
+//
+// One vaccination of one animal. The vaccine comes out of the accounting inventory at the animal's location (an
+// inventory adjustment that charges Livestock); its cost (VACCINE_COST) also goes on the animal's book value.
+// The vet's service fee (VACCINATION_COST) is a farm record only: with the vaccine cost it makes the
+// operational cost, but it is not posted to the books (the fee is paid through Accounting like any other bill).
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['vaccination']);
 
 error_reporting(0);
 ini_set('display_errors', 0);
 
-// Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
 $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
 $response = ['success' => false, 'message' => ''];
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    
-    // 1. RECEIVE DATA
-    $animal_id        = $_POST['animal_id'] ?? null;
-    $vaccine_item_id  = $_POST['vaccine_item_id'] ?? null; 
-    
-    // Retrieve Date & Time. Default to NOW if empty.
-    $vaccination_date = !empty($_POST['vaccination_date']) ? $_POST['vaccination_date'] : date('Y-m-d H:i:s');
-    
-    $quantity         = floatval($_POST['quantity'] ?? 0);
-    $unit_id          = !empty($_POST['unit_id']) ? $_POST['unit_id'] : null;
-    $vet_name         = $_POST['vet_name'] ?? '';
-    
-    // SERVICE FEE / MANUAL COST entered by the user
-    $vaccination_cost = !empty($_POST['cost']) ? floatval($_POST['cost']) : 0; 
-    
-    $remarks          = $_POST['remarks'] ?? '';
+if ($_SERVER["REQUEST_METHOD"] !== "POST") {
+    echo json_encode(['success' => false, 'message' => 'Invalid request method.']);
+    exit;
+}
 
-    // 2. VALIDATION
-    if (!$animal_id || !$vaccine_item_id || $quantity <= 0 || empty($vet_name)) {
-        $response['message'] = 'Missing required fields (Animal, Vaccine, Vet, or valid Quantity).';
-        echo json_encode($response);
-        exit;
+$posting = null;
+try {
+    $animal_id        = (int)($_POST['animal_id'] ?? 0);
+    $vaccine_item_id  = (int)($_POST['vaccine_item_id'] ?? 0);   // inventory item (accounting)
+    $vaccination_date = str_replace('T', ' ', trim((string)($_POST['vaccination_date'] ?? '')));
+    if ($vaccination_date === '') $vaccination_date = date('Y-m-d H:i:s');
+    if (strlen($vaccination_date) == 16) $vaccination_date .= ':00';
+    $quantity         = farm_use_qty('vaccination', $_POST['quantity'] ?? 0);
+    $vet_name         = trim((string)($_POST['vet_name'] ?? ''));
+    $vaccination_cost = !empty($_POST['cost']) ? floatval($_POST['cost']) : 0;   // service fee
+    $remarks          = trim((string)($_POST['remarks'] ?? ''));
+
+    if (!$animal_id || !$vaccine_item_id || $quantity <= 0 || $vet_name === '') {
+        throw new Exception('Missing required fields (Animal, Vaccine, Vet, or valid Quantity).');
+    }
+    if ($vaccination_cost < 0) {
+        throw new Exception('The vaccination cost cannot be negative.');
+    }
+    if (strtotime($vaccination_date) === false) {
+        throw new Exception('Invalid vaccination date.');
     }
 
-    try {
-        if (!isset($conn)) {
-            throw new Exception("Database connection failed.");
-        }
-
-        $conn->beginTransaction();
-
-        // 3. CHECK STOCK & CALCULATE VACCINE COST (Inventory Value)
-        $stockSql = "SELECT TOTAL_STOCK, TOTAL_COST, SUPPLY_NAME 
-                     FROM VACCINES 
-                     WHERE SUPPLY_ID = :vac_id 
-                     FOR UPDATE"; 
-        $stockStmt = $conn->prepare($stockSql);
-        $stockStmt->execute([':vac_id' => $vaccine_item_id]);
-        
-        $stockRow = $stockStmt->fetch(PDO::FETCH_ASSOC);
-        
-        if (!$stockRow) {
-            throw new Exception("Selected vaccine not found in inventory.");
-        }
-
-        $vaccine_name = $stockRow['SUPPLY_NAME'];
-        $currentStock = floatval($stockRow['TOTAL_STOCK']);
-        $currentValue = floatval($stockRow['TOTAL_COST']);
-
-        if ($currentStock < $quantity) {
-            throw new Exception("Insufficient stock for {$vaccine_name}. Available: $currentStock, Requested: $quantity");
-        }
-
-        // Calculate Weighted Average Cost
-        $price_per_unit = ($currentStock > 0) ? ($currentValue / $currentStock) : 0;
-        $vaccine_cost_calculated = $price_per_unit * $quantity; 
-
-        // 4. Get Animal Tag No (For Audit Log)
-        $animalSql = "SELECT TAG_NO FROM ANIMAL_RECORDS WHERE ANIMAL_ID = :aid";
-        $animalStmt = $conn->prepare($animalSql);
-        $animalStmt->execute([':aid' => $animal_id]);
-        $animalRow = $animalStmt->fetch(PDO::FETCH_ASSOC);
-        $animal_tag = $animalRow['TAG_NO'] ?? 'Unknown Animal';
-
-        // 5. UPDATE INVENTORY (Deduct Stock & Value)
-        $updateStockSql = "UPDATE VACCINES 
-                           SET TOTAL_STOCK = TOTAL_STOCK - :used_qty, 
-                               TOTAL_COST = TOTAL_COST - :used_val,
-                               DATE_UPDATED = NOW() 
-                           WHERE SUPPLY_ID = :vac_id";
-        
-        $updateStockStmt = $conn->prepare($updateStockSql);
-        if (!$updateStockStmt->execute([
-            ':used_qty' => $quantity,
-            ':used_val' => $vaccine_cost_calculated,
-            ':vac_id'   => $vaccine_item_id
-        ])) {
-            throw new Exception("Failed to update inventory.");
-        }
-
-        // 6. INSERT INTO 'VACCINATION_RECORDS'
-        $insertSql = "INSERT INTO VACCINATION_RECORDS 
-                      (ANIMAL_ID, ITEM_ID, VET_NAME, QUANTITY, UNIT_ID, 
-                       VACCINATION_COST, VACCINE_COST, REMARKS, VACCINATION_DATE, DATE_UPDATED) 
-                      VALUES 
-                      (:animal_id, :vac_id, :vet_name, :qty, :unit_id, 
-                       :svc_cost, :item_cost, :remarks, :vacc_date, NOW())";
-
-        $stmt = $conn->prepare($insertSql);
-
-        $params = [
-            ':animal_id' => $animal_id,
-            ':vac_id'    => $vaccine_item_id,
-            ':vet_name'  => $vet_name,
-            ':qty'       => $quantity,
-            ':unit_id'   => $unit_id,
-            ':svc_cost'  => $vaccination_cost,        // Service Fee
-            ':item_cost' => $vaccine_cost_calculated, // Item Cost
-            ':remarks'   => $remarks,
-            ':vacc_date' => $vaccination_date         // Saves 'YYYY-MM-DD HH:MM:SS'
-        ];
-
-        if (!$stmt->execute($params)) {
-            throw new Exception("Vaccination record insert failed.");
-        }
-
-        // ---------------------------------------------------------
-        // 7. INSERT INTO OPERATIONAL_COST (NEW)
-        // ---------------------------------------------------------
-        // Total Cost = Service Fee + Item Cost
-        $total_op_cost = $vaccination_cost + $vaccine_cost_calculated;
-
-        if ($total_op_cost > 0) {
-            $opSql = "INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) 
-                      VALUES (:animal_id, :cost, :desc, :date)";
-            $opStmt = $conn->prepare($opSql);
-            
-            $opDesc = "Vaccine: " . $vaccine_name . " (Qty: " . $quantity . ")";
-            
-            $opStmt->execute([
-                ':animal_id' => $animal_id,
-                ':cost'      => $total_op_cost,
-                ':desc'      => $opDesc,
-                ':date'      => $vaccination_date
-            ]);
-        }
-
-        // 8. AUDIT LOG
-        $cost_fmt = number_format($total_op_cost, 2);
-        $prettyDate = date("M d, Y h:i A", strtotime($vaccination_date));
-
-        $logDetails = "Vaccinated Animal $animal_tag with $quantity of $vaccine_name on $prettyDate (Vet: $vet_name). Total Value: ₱$cost_fmt";
-        
-        $log_sql = "INSERT INTO AUDIT_LOGS 
-                    (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
-                    VALUES 
-                    (:user_id, :username, 'ADD_VACCINATION', 'VACCINATION_RECORDS', :details, :ip)";
-        
-        $conn->prepare($log_sql)->execute([
-            ':user_id'  => $user_id,
-            ':username' => $username,
-            ':details'  => $logDetails,
-            ':ip'       => $ip_address
-        ]);
-
-        // 9. COMMIT
-        $conn->commit(); 
-        $response['success'] = true;
-        $response['message'] = "  Vaccination recorded successfully.";
-            
-    } catch (Exception $e) {
-        if (isset($conn) && $conn->inTransaction()) {
-            $conn->rollBack();
-        }
-        $response['message'] = '  Error: ' . $e->getMessage();
+    $animalStmt = $conn->prepare("SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = ?");
+    $animalStmt->execute([$animal_id]);
+    $animal_tag = $animalStmt->fetchColumn();
+    if ($animal_tag === false) {
+        throw new Exception('Animal not found.');
     }
-} else {
-    $response['message'] = 'Invalid request method.';
+
+    $batch_id = uniqid('VAC-', true);
+    $conn->beginTransaction();
+
+    // 1. Take the vaccine out of stock (books)
+    $posting = FarmBooks::useOnAnimals($conn, 'vaccination', [
+        $animal_id => ['animal_id' => $animal_id, 'item_id' => $vaccine_item_id, 'qty' => $quantity],
+    ], $vaccination_date, "Vaccination: Tag $animal_tag", $batch_id);
+    $u = $posting['rows'][$animal_id];
+    $vaccine_name = $u['item_name'];
+    $vaccine_cost = (float)$u['cost'];
+
+    // 2. The vaccination
+    $conn->prepare("INSERT INTO vaccination_records
+        (ANIMAL_ID, ITEM_ID, VET_NAME, QUANTITY, UNIT_ID, VACCINATION_COST, VACCINE_COST, REMARKS, VACCINATION_DATE, DATE_UPDATED,
+         BATCH_ID, ACCT_TXN_ID, LOCATION_ID)
+        VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, NOW(), ?, ?, ?)")
+         ->execute([$animal_id, $vaccine_item_id, $vet_name, $quantity, $vaccination_cost, $vaccine_cost, $remarks, $vaccination_date,
+                    $batch_id, $posting['txn_id'], $u['location_id']]);
+
+    // 3. Operational cost (service fee + vaccine) and book value (vaccine)
+    $total_op_cost = round($vaccination_cost + $vaccine_cost, 2);
+    $opDesc = "Vaccine: " . $vaccine_name . " (Qty: " . $quantity . ")";
+    if ($total_op_cost > 0) {
+        $conn->prepare("INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) VALUES (?, ?, ?, ?)")
+             ->execute([$animal_id, $total_op_cost, $opDesc, $vaccination_date]);
+    }
+    FarmBooks::addBookEntries($conn, [[
+        'animal_id' => $animal_id, 'date' => $vaccination_date, 'type' => 'vaccination', 'amount' => $vaccine_cost,
+        'txn_id' => $posting['txn_id'], 'source_table' => 'vaccination_records', 'source_id' => $batch_id, 'notes' => $opDesc,
+    ]]);
+
+    // 4. Audit log
+    $prettyDate = date("M d, Y h:i A", strtotime($vaccination_date));
+    $logDetails = "Vaccinated Animal $animal_tag with $quantity of $vaccine_name on $prettyDate (Vet: $vet_name). Total Value: ₱"
+                . number_format($total_op_cost, 2) . " (vaccine " . number_format($vaccine_cost, 2) . ", {$posting['txn_no']})";
+    $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
+                    VALUES (?, ?, 'ADD_VACCINATION', 'VACCINATION_RECORDS', ?, ?)")
+         ->execute([$user_id, $username, $logDetails, $ip_address]);
+
+    $conn->commit();
+    $response['success'] = true;
+    $response['message'] = "Vaccination recorded successfully.";
+
+} catch (Throwable $e) {
+    if (isset($conn) && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
+    if ($posting) {
+        FarmBooks::undoQuietly([$posting['txn_id']], $e->getMessage());
+    }
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] addVaccination: ' . $e->getMessage());
+    }
+    $response['message'] = 'Error: ' . ($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage());
 }
 
 echo json_encode($response);
-?>

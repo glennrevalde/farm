@@ -1,157 +1,133 @@
 <?php
 // globalxadminzportal/my_farms.php
+// Farm picker for owners and employees, plus the owner's people-management actions.
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 
 if (!isset($_SESSION['user_id'])) { header('Location: login.php'); exit; }
-if ($_SESSION['is_global'] == 1)  { header('Location: farm_page.php'); exit; }
+if ((int)($_SESSION['is_global'] ?? 0) === 1) { header('Location: farm_page.php'); exit; }
 
-require_once '../config/SadminConnection.php';
-require_once '../config/FarmConnection.php';
+$user_id   = (int)$_SESSION['user_id'];
+$full_name = $_SESSION['full_name'] ?? '';
+$is_owner  = (int)($_SESSION['is_owner'] ?? 0);
 
-$user_id   = $_SESSION['user_id'];
-$full_name = $_SESSION['full_name'];
-$is_owner  = $_SESSION['is_owner'] ?? 0;
-
-// ============================================================================
-// AJAX: Select active farm — writes farm info into session so the farm app
-// knows which tenant DB to connect to.
-// ============================================================================
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'select_farm') {
-    @ob_end_clean();
+/** JSON helper for the AJAX actions below */
+function mf_json(array $payload): void
+{
+    while (ob_get_level() > 0) { @ob_end_clean(); }
     header('Content-Type: application/json');
-    $farm_id = (int)($_POST['farm_id'] ?? 0);
-
-    if (!$farm_id) {
-        echo json_encode(['success' => false, 'message' => 'No farm selected.']);
-        exit;
-    }
-
-    // Security: confirm this user is actually assigned to the farm and get its db_name
-    $access = $conn->prepare("
-        SELECT f.farm_id, f.farm_name, f.farm_status, dc.db_name
-        FROM   assigned_farms af
-        JOIN   farms f  ON f.farm_id = af.farm_id
-        JOIN   database_connections dc ON dc.db_key = f.db_key
-        WHERE  af.user_id = ? AND af.farm_id = ?
-        LIMIT  1
-    ");
-    $access->execute([$user_id, $farm_id]);
-    $farm = $access->fetch(PDO::FETCH_ASSOC);
-
-    if (!$farm) {
-        echo json_encode(['success' => false, 'message' => 'Unauthorized or farm not found.']);
-        exit;
-    }
-
-    if ((int)$farm['farm_status'] !== 1) {
-        echo json_encode(['success' => false, 'message' => 'This farm is currently inactive.']);
-        exit;
-    }
-
-    // Store active farm in session — your farm app reads $_SESSION['active_farm']
-    $_SESSION['active_farm'] = [
-        'farm_id'   => (int)$farm['farm_id'],
-        'farm_name' => $farm['farm_name'],
-        'db_name'   => $farm['db_name'],
-    ];
-
-    // ---> ADDED: Explicitly set farm_name in session for the dashboard badge <---
-    $_SESSION['farm_name'] = $farm['farm_name'];
-
-    echo json_encode([
-        'success'   => true,
-        'farm_name' => $farm['farm_name'],
-        'db_name'   => $farm['db_name'],
-    ]);
+    echo json_encode($payload);
     exit;
+}
+
+/** Central user row needed to create/activate the user inside a farm database */
+function mf_central_user(PDO $conn, int $uid): ?array
+{
+    $s = $conn->prepare("SELECT user_id, full_name, email, password, phone_no, status, role FROM users WHERE user_id = ? LIMIT 1");
+    $s->execute([$uid]);
+    $r = $s->fetch(PDO::FETCH_ASSOC);
+    return $r ?: null;
+}
+
+// ============================================================================
+// AJAX: Select active farm — validates access and switches the whole session
+// (farm database, farm user, permissions) to the chosen farm.
+// ============================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'select_farm') {
+    $farm_id = (int)($_POST['farm_id'] ?? 0);
+    if (!$farm_id) {
+        mf_json(['success' => false, 'message' => 'No farm selected.']);
+    }
+
+    $r = activateFarmSession($conn, $user_id, $farm_id);
+    if (!$r['ok']) {
+        mf_json(['success' => false, 'message' => $r['message']]);
+    }
+
+    mf_json([
+        'success'   => true,
+        'farm_name' => $r['farm_name'],
+        'redirect'  => $r['redirect'],
+    ]);
 }
 
 // ============================================================================
 // AJAX: JOIN FARM VIA FARM CODE
 // ============================================================================
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'join_farm') {
-    @ob_end_clean();
-    header('Content-Type: application/json');
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'join_farm') {
     try {
-        $farm_code = trim($_POST['farm_code'] ?? '');
-        if (empty($farm_code)) throw new Exception("Please enter a farm code.");
+        $farm_code = strtoupper(trim($_POST['farm_code'] ?? ''));
+        if ($farm_code === '') throw new Exception("Please enter a farm code.");
 
-        // 1. Verify Farm Code
         $stmt = $conn->prepare("
-            SELECT f.farm_id, dc.db_name 
-            FROM farms f 
-            JOIN database_connections dc ON dc.db_key = f.db_key 
-            WHERE f.farm_code = ? AND f.farm_status = 1
+            SELECT f.farm_id, f.farm_name, f.owner_id
+            FROM   farms f
+            JOIN   database_connections dc ON dc.db_key = f.db_key AND dc.is_active = 1
+            WHERE  f.farm_code = ? AND f.farm_status = 1
+            LIMIT  1
         ");
         $stmt->execute([$farm_code]);
         $farm = $stmt->fetch(PDO::FETCH_ASSOC);
-
         if (!$farm) throw new Exception("Invalid or inactive farm code.");
 
-        $target_farm_id = $farm['farm_id'];
-        $tenant_db_name = $farm['db_name'];
+        $target_farm_id = (int)$farm['farm_id'];
+        $isFarmOwner    = (int)$farm['owner_id'] === $user_id;
 
-        // 2. Check if user is already assigned
         $check = $conn->prepare("SELECT 1 FROM assigned_farms WHERE user_id = ? AND farm_id = ?");
         $check->execute([$user_id, $target_farm_id]);
-        if ($check->fetch()) throw new Exception("You are already a member of this farm.");
+        $alreadyAssigned = (bool)$check->fetchColumn();
 
-        // 3. Assign in central DB
-        $conn->prepare("INSERT INTO assigned_farms (user_id, farm_id) VALUES (?, ?)")->execute([$user_id, $target_farm_id]);
+        $me = mf_central_user($conn, $user_id);
+        if (!$me) throw new Exception("Your account could not be loaded.");
 
-        // 4. Fetch User's details to copy to Tenant DB
-        $uStmt = $conn->prepare("SELECT full_name, email, password, phone_no FROM users WHERE user_id = ?");
-        $uStmt->execute([$user_id]);
-        $me = $uStmt->fetch(PDO::FETCH_ASSOC);
-
-        // 5. Connect to Tenant DB and inject/activate user
+        // A farm code is an invitation, not access: the request waits for the farm owner.
+        // The farm account is created locked ("New User", inactive, no permissions). Someone who was
+        // removed from the farm earlier has their old farm account locked again until approval.
         try {
-            $tenantConn = new PDO(
-                "mysql:host=192.168.1.131;dbname={$tenant_db_name};charset=utf8mb4",
-                'pisadmin', 'adminpis',
-                [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
-            );
-
-            $tCheck = $tenantConn->prepare("SELECT USER_ID FROM users WHERE EMAIL = ?");
-            $tCheck->execute([$me['email']]);
-            
-            if ($tCheck->fetch()) {
-                // If exists, just activate and set as employee
-                $tenantConn->prepare("UPDATE users SET IS_ACTIVE = 1, USER_TYPE = 2 WHERE EMAIL = ?")->execute([$me['email']]);
-            } else {
-                // If doesn't exist, insert new record
-                $clean_phone = preg_replace('/[^0-9]/', '', $me['phone_no']);
-                $tenantConn->prepare("
-                    INSERT INTO users (FULL_NAME, EMAIL, CONTACT_INFO, PASSWORD, USER_TYPE, IS_ACTIVE, CREATED_AT)
-                    VALUES (?, ?, ?, ?, 2, 1, NOW())
-                ")->execute([$me['full_name'], $me['email'], $clean_phone ?: null, $me['password']]);
+            $farmPdo = getFarmConnection($target_farm_id);
+            ensureTenantUser($farmPdo, $me, 1, false, false);
+            $tenant = tenant_find_user($farmPdo, $me['email']);
+            if (!$alreadyAssigned && !$isFarmOwner && $tenant && (int)$tenant['IS_ACTIVE'] === 1) {
+                $farmPdo->prepare("UPDATE users SET IS_ACTIVE = 0 WHERE USER_ID = ?")->execute([(int)$tenant['USER_ID']]);
+                $tenant['IS_ACTIVE'] = 0;
             }
-        } catch (Exception $e) {
-            error_log("join_farm tenant DB error: " . $e->getMessage());
-            // We intentionally don't throw here so the central assignment still succeeds
+        } catch (Throwable $e) {
+            error_log("[FarmSystem] join_farm tenant write failed: " . $e->getMessage());
+            throw new Exception("The farm database is not available right now. Please try again later.");
         }
+        $tenantActive = $tenant && (int)$tenant['IS_ACTIVE'] === 1;
 
-        echo json_encode(['success' => true, 'message' => 'Successfully joined the farm!']);
+        if ($alreadyAssigned && $tenantActive) {
+            throw new Exception("You are already a member of this farm.");
+        }
+        if (!$alreadyAssigned) {
+            $conn->prepare("INSERT IGNORE INTO assigned_farms (user_id, farm_id) VALUES (?, ?)")->execute([$user_id, $target_farm_id]);
+            $_SESSION['farm_count'] = count(user_active_farms($conn, $user_id));
+        }
+        if ($tenantActive) {
+            // The farm's own owner re-joining after being removed
+            mf_json(['success' => true, 'message' => "You have access to {$farm['farm_name']} again."]);
+        }
+        mf_json(['success' => true, 'message' => $alreadyAssigned
+            ? "Your request to join {$farm['farm_name']} is still waiting for the farm owner's approval."
+            : "Request sent. You can open {$farm['farm_name']} once the farm owner approves it."]);
     } catch (Exception $e) {
-        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+        mf_json(['success' => false, 'message' => $e->getMessage()]);
     }
-    exit;
 }
 
 // ============================================================================
-// AJAX: Search users already assigned to a specific farm
+// AJAX: Search users already assigned to a specific farm (farm managers only)
 // ============================================================================
-if (isset($_GET['action']) && $_GET['action'] === 'search_user') {
-    @ob_end_clean();
-    header('Content-Type: application/json');
+if (($_GET['action'] ?? '') === 'search_user') {
     $term    = '%' . trim($_GET['term'] ?? '') . '%';
     $farm_id = (int)($_GET['farm_id'] ?? 0);
 
-    if (!$farm_id) { echo json_encode([]); exit; }
-
-    $accessCheck = $conn->prepare("SELECT 1 FROM assigned_farms WHERE user_id = ? AND farm_id = ?");
-    $accessCheck->execute([$user_id, $farm_id]);
-    if (!$accessCheck->fetch()) { echo json_encode([]); exit; }
+    if (!$farm_id || !user_can_manage_farm($conn, $user_id, $farm_id)) {
+        mf_json([]);
+    }
 
     $stmt = $conn->prepare("
         SELECT u.user_id, u.full_name, u.email, u.status
@@ -164,90 +140,66 @@ if (isset($_GET['action']) && $_GET['action'] === 'search_user') {
         LIMIT  5
     ");
     $stmt->execute([$farm_id, $term, $term, $user_id]);
-    echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
-    exit;
+    mf_json($stmt->fetchAll(PDO::FETCH_ASSOC));
 }
 
 // ============================================================================
-// AJAX: Assign user to a farm
+// AJAX: Assign / approve a user for a farm (farm managers only)
 // ============================================================================
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'assign_user') {
-    @ob_end_clean();
-    header('Content-Type: application/json');
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'assign_user') {
     try {
-        $target_user_id = (int)$_POST['target_user_id'];
-        $target_farm_id = (int)$_POST['farm_id'];
+        $target_user_id = (int)($_POST['target_user_id'] ?? 0);
+        $target_farm_id = (int)($_POST['farm_id'] ?? 0);
 
         if (!$target_user_id || !$target_farm_id) throw new Exception("Please select a valid user and farm.");
+        if (!user_can_manage_farm($conn, $user_id, $target_farm_id)) throw new Exception("Only the farm owner can assign users.");
 
-        $checkAccess = $conn->prepare("SELECT 1 FROM assigned_farms WHERE user_id = ? AND farm_id = ?");
-        $checkAccess->execute([$user_id, $target_farm_id]);
-        if (!$checkAccess->fetch()) throw new Exception("Unauthorized.");
-
-        // Get user's email and current status for tenant DB update
-        $userInfo = $conn->prepare("SELECT email, full_name, status FROM users WHERE user_id = ? LIMIT 1");
-        $userInfo->execute([$target_user_id]);
-        $targetUser = $userInfo->fetch(PDO::FETCH_ASSOC);
+        $targetUser = mf_central_user($conn, $target_user_id);
         if (!$targetUser) throw new Exception("User not found.");
+        if ((int)$targetUser['status'] === -1) throw new Exception("This account is disabled. Ask a super admin to enable it first.");
 
-        // Insert into assigned_farms (or ignore if already there)
-        $stmt = $conn->prepare("INSERT IGNORE INTO assigned_farms (user_id, farm_id) VALUES (?, ?)");
-        $stmt->execute([$target_user_id, $target_farm_id]);
-
-        // Approve the user — set status = 1 in central DB
-        $conn->prepare("UPDATE users SET status = 1 WHERE user_id = ? AND status = 0")
-             ->execute([$target_user_id]);
-
-        // Activate in tenant farm DB + promote to Farm Employee (USER_TYPE = 2)
+        // Farm database: create or activate as Farm Employee (never demotes an existing admin)
         try {
-            $farmConn = getFarmConnection($target_farm_id);
-            $farmConn->prepare("
-                UPDATE users
-                SET    IS_ACTIVE = 1,
-                       USER_TYPE = 2
-                WHERE  EMAIL = ?
-            ")->execute([$targetUser['email']]);
-        } catch (Exception $fe) {
-            error_log("assign_user: tenant activation failed — " . $fe->getMessage());
+            ensureTenantUser(getFarmConnection($target_farm_id), $targetUser, 2, true, false);
+        } catch (Throwable $fe) {
+            error_log("[FarmSystem] assign_user tenant write failed: " . $fe->getMessage());
+            throw new Exception("The farm database is not available right now. Please try again later.");
         }
 
+        $stmt = $conn->prepare("INSERT IGNORE INTO assigned_farms (user_id, farm_id) VALUES (?, ?)");
+        $stmt->execute([$target_user_id, $target_farm_id]);
         $wasAlreadyAssigned = $stmt->rowCount() === 0;
-        echo json_encode([
+
+        // Approve a pending account
+        $conn->prepare("UPDATE users SET status = 1 WHERE user_id = ? AND status = 0")->execute([$target_user_id]);
+
+        mf_json([
             'success' => true,
             'message' => $wasAlreadyAssigned
                 ? "{$targetUser['full_name']} already had access — account approved."
                 : "{$targetUser['full_name']} has been assigned and approved successfully!"
         ]);
     } catch (Exception $e) {
-        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+        mf_json(['success' => false, 'message' => $e->getMessage()]);
     }
-    exit;
 }
-// ============================================================================
 
 // ============================================================================
-// AJAX: Approve or reject a pending employee
+// AJAX: Approve or reject a pending employee (farm managers only)
 // ============================================================================
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'approve_employee') {
-    @ob_end_clean();
-    header('Content-Type: application/json');
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'approve_employee') {
     try {
-        $target_user_id = (int)($_POST['user_id']  ?? 0);
-        $farm_id        = (int)($_POST['farm_id']   ?? 0);
-        $decision       =      $_POST['decision']   ?? ''; // 'approve' or 'reject'
+        $target_user_id = (int)($_POST['user_id'] ?? 0);
+        $farm_id        = (int)($_POST['farm_id'] ?? 0);
+        $decision       = $_POST['decision'] ?? '';
 
-        if (!$target_user_id || !$farm_id || !in_array($decision, ['approve','reject'])) {
+        if (!$target_user_id || !$farm_id || !in_array($decision, ['approve', 'reject'], true)) {
             throw new Exception('Invalid request.');
         }
+        if (!user_can_manage_farm($conn, $user_id, $farm_id)) throw new Exception('Only the farm owner can approve employees.');
 
-        // Security: current user must be assigned to that farm
-        $check = $conn->prepare("SELECT 1 FROM assigned_farms WHERE user_id = ? AND farm_id = ?");
-        $check->execute([$user_id, $farm_id]);
-        if (!$check->fetch()) throw new Exception('Unauthorized.');
-
-        // Get the pending user's email and the farm's connection info
         $info = $conn->prepare("
-            SELECT u.email, u.full_name
+            SELECT u.user_id, u.full_name, u.email, u.password, u.phone_no, u.status
             FROM   users u
             JOIN   assigned_farms af ON af.user_id = u.user_id
             WHERE  u.user_id = ? AND af.farm_id = ?
@@ -258,92 +210,113 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         if (!$row) throw new Exception('User not found.');
 
         if ($decision === 'approve') {
-            // Activate in central DB
-            $conn->prepare("UPDATE users SET status = 1 WHERE user_id = ?")
-                 ->execute([$target_user_id]);
-
-            // Activate in tenant farm DB + promote to Farm Employee (USER_TYPE = 2)
             try {
-                $farmConn = getFarmConnection($farm_id);
-                $farmConn->prepare("
-                    UPDATE users
-                    SET    IS_ACTIVE = 1,
-                           USER_TYPE = 2
-                    WHERE  EMAIL = ?
-                ")->execute([$row['email']]);
-            } catch (Exception $fe) {
-                error_log("my_farms approve: tenant update failed — " . $fe->getMessage());
+                ensureTenantUser(getFarmConnection($farm_id), $row, 2, true, false);
+            } catch (Throwable $fe) {
+                error_log("[FarmSystem] approve_employee tenant write failed: " . $fe->getMessage());
+                throw new Exception("The farm database is not available right now. Please try again later.");
             }
+            $conn->prepare("UPDATE users SET status = 1 WHERE user_id = ? AND status = 0")->execute([$target_user_id]);
 
-            echo json_encode(['success' => true, 'message' => "{$row['full_name']} has been approved and can now log in."]);
-
-        } else {
-            // Reject: disable in central, remove assignment, deactivate in tenant
-            $conn->prepare("UPDATE users SET status = -1 WHERE user_id = ?")
-                 ->execute([$target_user_id]);
-
-            $conn->prepare("DELETE FROM assigned_farms WHERE user_id = ? AND farm_id = ?")
-                 ->execute([$target_user_id, $farm_id]);
-
-            try {
-                $farmConn = getFarmConnection($farm_id);
-                $farmConn->prepare("UPDATE users SET IS_ACTIVE = 0 WHERE EMAIL = ?")
-                         ->execute([$row['email']]);
-            } catch (Exception $fe) {
-                error_log("my_farms reject: tenant update failed — " . $fe->getMessage());
-            }
-
-            echo json_encode(['success' => true, 'message' => "{$row['full_name']} has been rejected."]);
+            mf_json(['success' => true, 'message' => "{$row['full_name']} has been approved and can now log in."]);
         }
 
+        // Reject: remove the request for THIS farm only. The account itself is only closed
+        // when it was still pending and has no other farm, so other farms are unaffected.
+        $conn->prepare("DELETE FROM assigned_farms WHERE user_id = ? AND farm_id = ?")->execute([$target_user_id, $farm_id]);
+
+        $other = $conn->prepare("SELECT COUNT(*) FROM assigned_farms WHERE user_id = ?");
+        $other->execute([$target_user_id]);
+        if ((int)$other->fetchColumn() === 0 && (int)$row['status'] === 0) {
+            $conn->prepare("UPDATE users SET status = -1 WHERE user_id = ? AND status = 0")->execute([$target_user_id]);
+        }
+
+        try {
+            getFarmConnection($farm_id)->prepare("UPDATE users SET IS_ACTIVE = 0 WHERE EMAIL = ?")->execute([$row['email']]);
+        } catch (Throwable $fe) {
+            error_log("[FarmSystem] reject_employee tenant update failed: " . $fe->getMessage());
+        }
+
+        mf_json(['success' => true, 'message' => "{$row['full_name']} has been rejected."]);
+
     } catch (Exception $e) {
-        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+        mf_json(['success' => false, 'message' => $e->getMessage()]);
     }
-    exit;
 }
 
 // ============================================================================
-// AJAX: Get pending employees for a farm
+// AJAX: Get pending employees for a farm (farm managers only)
 // ============================================================================
-if (isset($_GET['action']) && $_GET['action'] === 'get_pending') {
-    @ob_end_clean();
-    header('Content-Type: application/json');
+if (($_GET['action'] ?? '') === 'get_pending') {
     $farm_id = (int)($_GET['farm_id'] ?? 0);
-    if (!$farm_id) { echo json_encode([]); exit; }
+    if (!$farm_id || !user_can_manage_farm($conn, $user_id, $farm_id)) {
+        mf_json([]);
+    }
 
-    $check = $conn->prepare("SELECT 1 FROM assigned_farms WHERE user_id = ? AND farm_id = ?");
-    $check->execute([$user_id, $farm_id]);
-    if (!$check->fetch()) { echo json_encode([]); exit; }
-
+    // Assigned people other than the owner / platform admins
     $stmt = $conn->prepare("
-        SELECT u.user_id, u.full_name, u.email, u.phone_no, u.created_at
-        FROM   users u
-        JOIN   assigned_farms af ON af.user_id = u.user_id
+        SELECT u.user_id, u.full_name, u.email, u.status, af.assigned_at
+        FROM   assigned_farms af
+        JOIN   users u ON u.user_id = af.user_id
+        JOIN   farms f ON f.farm_id = af.farm_id
         WHERE  af.farm_id = ?
-          AND  u.status   = 0
-          AND  u.role     = 'employee'
-        ORDER  BY u.created_at DESC
+          AND  u.status IN (0, 1)
+          AND  u.user_id <> f.owner_id
+          AND  u.is_global = 0
+        ORDER  BY af.assigned_at DESC
     ");
     $stmt->execute([$farm_id]);
-    echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
-    exit;
+    $members = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    // Their farm accounts that are not active yet (join requests) or were deactivated
+    $inactive = [];
+    try {
+        foreach (getFarmConnection($farm_id)->query("SELECT EMAIL, USER_TYPE FROM users WHERE IS_ACTIVE = 0") as $t) {
+            $inactive[strtolower((string)$t['EMAIL'])] = (int)$t['USER_TYPE'];
+        }
+    } catch (Throwable $e) {
+        error_log("[FarmSystem] get_pending tenant read failed: " . $e->getMessage());
+    }
+
+    $pending = [];
+    foreach ($members as $m) {
+        $key = strtolower((string)$m['email']);
+        if ((int)$m['status'] === 0) {
+            $m['request'] = 'New registration';
+        } elseif (isset($inactive[$key])) {
+            $m['request'] = $inactive[$key] <= 1 ? 'Join request' : 'Deactivated in this farm';
+        } else {
+            continue;
+        }
+        unset($m['status']);
+        $pending[] = $m;
+    }
+    mf_json($pending);
 }
 
-// Fetch this user's assigned farms including farm_code and db_name
+// Farms of this user (archived farms are hidden)
 $stmt = $conn->prepare("
-    SELECT f.farm_id, f.farm_name, f.farm_status, f.farm_code, f.created_at,
-           af.assigned_at,
-           dc.db_name
+    SELECT f.farm_id, f.farm_name, f.farm_status, f.farm_code, f.created_at, f.owner_id,
+           af.assigned_at
     FROM   assigned_farms af
     JOIN   farms f ON f.farm_id = af.farm_id
-    LEFT JOIN database_connections dc ON dc.db_key = f.db_key
     WHERE  af.user_id = ? AND f.farm_status != -1
     ORDER  BY f.farm_name ASC
 ");
 $stmt->execute([$user_id]);
 $my_farms = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-$active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
+// Farms this user owns (people management is limited to the farm owner)
+$owned_farms = array_values(array_filter($my_farms, function ($f) use ($user_id) {
+    return (int)$f['owner_id'] === $user_id;
+}));
+
+
+$active_farm_id = isset($_SESSION['active_farm']['farm_id']) ? (int)$_SESSION['active_farm']['farm_id'] : null;
+
+// One-time message from a failed farm switch / revoked access
+$portal_notice = $_SESSION['portal_notice'] ?? '';
+unset($_SESSION['portal_notice']);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -384,6 +357,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
         /* Active farm banner */
         .active-banner{background:rgba(61,214,140,.06);border:1px solid rgba(61,214,140,.2);border-radius:12px;padding:.9rem 1.25rem;margin-bottom:1.75rem;display:flex;align-items:center;gap:10px;font-size:.85rem;}
         .active-banner strong{color:var(--accent);}
+        .notice-banner{background:rgba(245,158,11,.07);border:1px solid rgba(245,158,11,.28);border-radius:12px;padding:.9rem 1.25rem;margin-bottom:1.25rem;font-size:.85rem;color:#fcd34d;}
 
         /* Farm grid */
         .farms-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:20px;}
@@ -472,6 +446,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
         .btn-reject{flex:1;padding:7px;background:rgba(240,82,82,.08);border:1px solid rgba(240,82,82,.25);color:var(--red);border-radius:7px;font-size:.78rem;font-weight:700;cursor:pointer;transition:.2s;font-family:'DM Sans',sans-serif;}
         .btn-reject:hover{background:var(--red);color:#fff;}
     </style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
 </head>
 <body>
 
@@ -499,7 +474,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
                 Join Farm
             </button>
 
-            <?php if ($is_owner && !empty($my_farms)): ?>
+            <?php if (!empty($owned_farms)): ?>
             <button class="btn-assign" onclick="openAssignModal()">
                 <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"/></svg>
                 Assign User
@@ -507,6 +482,10 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
             <?php endif; ?>
         </div>
     </div>
+
+    <?php if ($portal_notice !== ''): ?>
+    <div class="notice-banner" role="status"><?= htmlspecialchars($portal_notice) ?></div>
+    <?php endif; ?>
 
     <?php if (isset($_SESSION['active_farm'])): ?>
     <div class="active-banner">
@@ -518,7 +497,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
 
     <?php if (empty($my_farms)): ?>
         <div class="empty-state">
-            <div style="font-size:3rem;margin-bottom:1rem;">🌾</div>
+            <div style="font-size:3rem;margin-bottom:1rem;"><i class="fa-solid fa-seedling" aria-hidden="true"></i></div>
             <h3 style="color:#fff;margin-bottom:.5rem;">No Farms Assigned</h3>
             <p>You have not been assigned to any farms yet. Use a farm code to join one.</p>
         </div>
@@ -534,10 +513,10 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
                      'farm_code'  => $farm['farm_code'] ?? '',
                      'assigned_at'=> $farm['assigned_at'],
                      'created_at' => $farm['created_at'],
-                     'db_name'    => $farm['db_name'] ?? '',
+                     'is_mine'    => (int)$farm['owner_id'] === $user_id,
                  ]), ENT_QUOTES) ?>)">
 
-                <span class="farm-icon">🚜</span>
+                <span class="farm-icon"><i class="fa-solid fa-tractor" aria-hidden="true"></i></span>
 
                 <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:.5rem;">
                     <div class="farm-card-name"><?= htmlspecialchars($farm['farm_name']) ?></div>
@@ -569,7 +548,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
 <div class="drawer" id="farmDrawer">
     <div class="drawer-header">
         <div class="drawer-title" id="dTitle">Farm Details</div>
-        <button class="drawer-close" onclick="closeDrawer()">✕</button>
+        <button class="drawer-close" onclick="closeDrawer()" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
     </div>
     <div class="drawer-body">
 
@@ -606,7 +585,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
             </p>
             <div class="farm-code-box">
                 <span class="farm-code-text" id="dCode">—</span>
-                <button class="btn-copy-code" id="btnCopyCode" onclick="copyCode()">📋 Copy</button>
+                <button class="btn-copy-code" id="btnCopyCode" onclick="copyCode()"><i class="fa-regular fa-copy" aria-hidden="true"></i> Copy</button>
             </div>
         </div>
 
@@ -618,9 +597,9 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
         </button>
         <div class="launch-status" id="launchStatus"></div>
 
-        <?php if ($is_owner): ?>
-        <div class="divider" style="margin-top:1.5rem;"></div>
+        <?php if (!empty($owned_farms)): ?>
         <div id="pendingSection">
+        <div class="divider" style="margin-top:1.5rem;"></div>
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem;">
                 <div style="font-size:.68rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);">
                     Pending Approval
@@ -640,7 +619,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
     <div class="modal-content">
         <div class="modal-header">
             <h2>Join a Farm</h2>
-            <button class="modal-close" onclick="closeJoinModal()">✕</button>
+            <button class="modal-close" onclick="closeJoinModal()" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         </div>
         <div class="modal-body">
             <form id="joinForm" onsubmit="submitJoinFarm(event)">
@@ -662,7 +641,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
     <div class="modal-content">
         <div class="modal-header">
             <h2>Assign Employee to Farm</h2>
-            <button class="modal-close" onclick="closeAssignModal()">✕</button>
+            <button class="modal-close" onclick="closeAssignModal()" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         </div>
         <div class="modal-body">
             <form id="assignForm" onsubmit="submitAssignment(event)">
@@ -673,8 +652,8 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
                     <label class="form-label">Select Farm</label>
                     <select name="farm_id" id="assignFarmSelect" class="form-control" required>
                         <option value="" disabled selected>— Choose a Farm —</option>
-                        <?php foreach($my_farms as $f): ?>
-                            <option value="<?= $f['farm_id'] ?>"><?= htmlspecialchars($f['farm_name']) ?></option>
+                        <?php foreach($owned_farms as $f): ?>
+                            <option value="<?= (int)$f['farm_id'] ?>"><?= htmlspecialchars($f['farm_name']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -683,7 +662,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
                     <label class="form-label">Search Approved Employees</label>
                     <input type="text" id="search_input" class="form-control" placeholder="Type name or email…" autocomplete="off" oninput="searchUser(this)">
                     <div id="ac_dropdown" class="ac-dropdown"></div>
-                    <div style="font-size:.73rem;color:var(--muted);margin-top:5px;">Shows pending and active employees for the selected farm. Assigning will approve pending accounts.</div>
+                    <div style="font-size:.73rem;color:var(--muted);margin-top:5px;">Shows people who requested or already have access to the selected farm. Granting access approves pending requests.</div>
                 </div>
 
                 <button type="submit" class="btn-submit" id="btnAssign">Grant Access</button>
@@ -693,6 +672,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
 </div>
 
 <script>
+    function fpEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
     let currentFarm  = null;
     let activeFarmId = <?= $active_farm_id ? (int)$active_farm_id : 'null' ?>;
     let searchTimer  = null;
@@ -734,9 +714,11 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
         document.getElementById('drawerOverlay').classList.add('show');
         document.getElementById('farmDrawer').classList.add('show');
 
-        <?php if ($is_owner): ?>
-        loadPending(farm.farm_id);
-        <?php endif; ?>
+        const pendingSection = document.getElementById('pendingSection');
+        if (pendingSection) {
+            pendingSection.style.display = farm.is_mine ? '' : 'none';
+            if (farm.is_mine) loadPending(farm.farm_id);
+        }
     }
 
     function closeDrawer() {
@@ -778,7 +760,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
 
                 // Redirect to the FarmSystem login page
                 setTimeout(() => {
-                    window.location.href = 'getUserInfoForFarm.php';
+                    window.location.href = data.redirect || 'getUserInfoForFarm.php';
                 }, 800);
 
             } else {
@@ -803,7 +785,7 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
             const btn = document.getElementById('btnCopyCode');
             btn.textContent = '  Copied!';
             btn.classList.add('copied');
-            setTimeout(() => { btn.textContent = '📋 Copy'; btn.classList.remove('copied'); }, 2000);
+            setTimeout(() => { btn.innerHTML = '<i class="fa-regular fa-copy" aria-hidden="true"></i> Copy'; btn.classList.remove('copied'); }, 2000);
         }).catch(() => {
             const el = document.createElement('textarea');
             el.value = code; document.body.appendChild(el); el.select();
@@ -868,9 +850,9 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
                 const data = await res.json();
                 if (data.length > 0) {
                     dd.innerHTML = data.map(u => `
-                        <div class="ac-item" onclick="selectUser(${u.user_id},'${u.full_name.replace(/'/g,"\\'")}','${u.email.replace(/'/g,"\\'")}')">
-                            <div class="ac-name">${u.full_name} ${parseInt(u.status) === 0 ? '<span style="font-size:.65rem;background:rgba(244,197,66,.15);color:#f4c542;border:1px solid rgba(244,197,66,.3);padding:1px 7px;border-radius:100px;margin-left:4px;font-weight:700;">PENDING</span>' : ''}</div>
-                            <div class="ac-email">${u.email}</div>
+                        <div class="ac-item" data-uid="${parseInt(u.user_id, 10)}" data-name="${fpEsc(u.full_name)}" data-email="${fpEsc(u.email)}" onclick="selectUser(parseInt(this.dataset.uid, 10), this.dataset.name, this.dataset.email)">
+                            <div class="ac-name">${fpEsc(u.full_name)} ${parseInt(u.status) === 0 ? '<span style="font-size:.65rem;background:rgba(244,197,66,.15);color:#f4c542;border:1px solid rgba(244,197,66,.3);padding:1px 7px;border-radius:100px;margin-left:4px;font-weight:700;">PENDING</span>' : ''}</div>
+                            <div class="ac-email">${fpEsc(u.email)}</div>
                         </div>`).join('');
                 } else {
                     dd.innerHTML = '<div class="ac-item"><div class="ac-email">No matching employees found.</div></div>';
@@ -927,12 +909,13 @@ $active_farm_id = $_SESSION['active_farm']['farm_id'] ?? null;
             badge.style.display  = 'inline-block';
 
             list.innerHTML = data.map(u => `
-                <div class="pending-item" id="pending-${u.user_id}">
-                    <div class="pending-name">${u.full_name}</div>
-                    <div class="pending-email">${u.email}</div>
+                <div class="pending-item" id="pending-${parseInt(u.user_id, 10)}">
+                    <div class="pending-name">${fpEsc(u.full_name)}</div>
+                    <div class="pending-email">${fpEsc(u.email)}</div>
+                    <div class="pending-email">${fpEsc(u.request || '')}</div>
                     <div class="pending-actions">
-                        <button class="btn-approve" onclick="decideEmployee(${u.user_id}, ${farmId}, 'approve', this)">  Approve</button>
-                        <button class="btn-reject"  onclick="decideEmployee(${u.user_id}, ${farmId}, 'reject',  this)">  Reject</button>
+                        <button class="btn-approve" onclick="decideEmployee(${parseInt(u.user_id, 10)}, ${parseInt(farmId, 10)}, 'approve', this)">  Approve</button>
+                        <button class="btn-reject"  onclick="decideEmployee(${parseInt(u.user_id, 10)}, ${parseInt(farmId, 10)}, 'reject',  this)">  Reject</button>
                     </div>
                 </div>`).join('');
 

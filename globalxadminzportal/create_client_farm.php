@@ -1,9 +1,11 @@
 <?php
 // globalxadminzportal/create_client_farm.php
 require_once 'checkAuth.php';           // uses $_SESSION['user_id'], not $_SESSION['admin']
-checkRole('superadmin');                // only superadmins can provision new farms
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
+requireGlobalAdmin();                   // only platform super admins can provision new farms
 
-require_once '../config/SadminConnection.php';
 // ============================================================================
 // INTERNAL AJAX: Owner autocomplete search
 // FIX: was querying users — now queries the unified users table,
@@ -248,7 +250,7 @@ $current_role = $_SESSION['role'] ?? 'superadmin';
 <div class="container">
 
     <div class="page-eyebrow">Farm Provisioning</div>
-    <h1 class="page-title">🚜 Create New Client Farm</h1>
+    <h1 class="page-title">Create New Client Farm</h1>
     <p class="page-sub">
         Provision an isolated farm database for an existing client. The owner must already be registered in the system.
         After creation, the <strong style="color:#fff;">Farm Key</strong> is shared with the owner so their employees can self-register.
@@ -266,7 +268,7 @@ $current_role = $_SESSION['role'] ?? 'superadmin';
             </div>
 
             <p style="font-size:.8rem;color:var(--muted);margin-bottom:1.1rem;background:rgba(79,163,247,.06);border:1px solid rgba(79,163,247,.2);padding:.65rem 1rem;border-radius:8px;">
-                💡 Search for an existing registered owner by typing their name, email, or phone number below.
+                Search for an existing registered owner by typing their name, email, or phone number below.
                 Only <strong style="color:#fff;">active owners and superadmins</strong> appear in results.
             </p>
 
@@ -332,7 +334,7 @@ $current_role = $_SESSION['role'] ?? 'superadmin';
 
     <!-- ── Success box — shown after provisioning ─────────────────────────── -->
     <div class="success-box" id="successBox">
-        <h3>  Farm Database Created!</h3>
+        <h3>Farm Database Created</h3>
         <p>The farm database has been provisioned and the owner has been seeded as Farm Super Admin.<br>
         The owner can view their Farm Code anytime from the <strong style="color:#fff;">My Farms</strong> page.</p>
 
@@ -373,11 +375,11 @@ $current_role = $_SESSION['role'] ?? 'superadmin';
                         const safeName  = (item.full_name || '').replace(/'/g, "\\'");
                         const safeEmail = (item.email     || '').replace(/'/g, "\\'");
                         const safePhone = (item.phone_no  || '').replace(/'/g, "\\'");
-                        const phoneDisp = item.phone_no ? ` · ${item.phone_no}` : '';
+                        const phoneDisp = item.phone_no ? ` · ${fpEsc(item.phone_no)}` : '';
                         html += `
-                            <div class="ac-item" onclick="fillAdmin('${safeName}','${safeEmail}','${safePhone}')">
-                                <div class="ac-name">${item.full_name}</div>
-                                <div class="ac-email">${item.email}${phoneDisp}</div>
+                            <div class="ac-item" data-name="${fpEsc(item.full_name)}" data-email="${fpEsc(item.email)}" data-phone="${fpEsc(item.phone_no)}" onclick="fillAdmin(this.dataset.name, this.dataset.email, this.dataset.phone)">
+                                <div class="ac-name">${fpEsc(item.full_name)}</div>
+                                <div class="ac-email">${fpEsc(item.email)}${phoneDisp}</div>
                             </div>`;
                     });
                     dropdown.innerHTML = html;
@@ -483,7 +485,7 @@ $current_role = $_SESSION['role'] ?? 'superadmin';
             }
         } catch (e) {
             status.className   = 'db-status error';
-            status.textContent = '⚠️ Could not verify. Proceed with caution.';
+            status.textContent = 'Could not verify. Proceed with caution.';
             dbNameValid        = true;
             btn.disabled       = false;
         }
@@ -577,6 +579,7 @@ function resetForm() {
             '<svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7"/></svg> Provision Farm Database';
         dbNameValid = false;
     }
+    function fpEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 </script>
 <style>
     @keyframes spin { to { transform: rotate(360deg); } }

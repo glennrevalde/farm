@@ -4,14 +4,13 @@ $page = "admin_dashboard";
 include '../config/Connection.php';
 
 if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+    if (session_status() === PHP_SESSION_NONE) session_start();
 }
 
 include '../security/checkAccess.php';
 checkAccess('suppliers'); 
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
 {
@@ -19,13 +18,15 @@ if($_SESSION['user']['USER_TYPE'] < 3)
     exit();
 }
 
-// Fetch all suppliers
+// Suppliers are the vendors of the farm's books (Accounting > Vendor Center shows the same list)
 $suppliers = [];
 try {
-    $stmt = $conn->query("SELECT * FROM suppliers ORDER BY SUPPLIER_NAME ASC");
+    $stmt = $conn->query("SELECT id AS SUPPLIER_ID, name AS SUPPLIER_NAME, contact_person AS CONTACT_PERSON, phone AS CONTACT_NUMBER,
+                                 email AS EMAIL, address AS ADDRESS, IF(is_active = 1, 'Active', 'Inactive') AS STATUS
+                            FROM vendors ORDER BY name ASC");
     $suppliers = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch(Exception $e) {
-    // Silently handle error
+    error_log('[FarmSystem] suppliers: ' . $e->getMessage());
 }
 ?>
 
@@ -429,7 +430,7 @@ try {
     }
 
     async function deleteSupplier(supplierId) {
-        if (!confirm("Are you sure you want to delete this supplier? This action cannot be undone.")) return;
+        if (!confirm("Remove this supplier? A supplier that has bills, checks or other records in the books is made inactive instead, so its history stays.")) return;
 
         try {
             const formData = new FormData();

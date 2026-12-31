@@ -6,7 +6,7 @@ include '../functions/getUsersLocation.php';
 include '../security/checkAccess.php';
 checkAccess('transactions');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // Check if user is Super Admin
 $isSuperAdmin = (isset($_SESSION['user']['USER_TYPE']) && $_SESSION['user']['USER_TYPE'] == 4);
@@ -21,42 +21,42 @@ $stats = [
 ];
 
 try {
+    // purchases of stock are recorded in the books (Accounting)
+    $today = (string)$conn->query('SELECT CURDATE()')->fetchColumn();
     if ($USER_LOCATION_ != 1000) {
         // Location Restricted Stats
         $loc_id = (int)$USER_LOCATION_;
         $stats['farms'] = 1;
-        $stats['buildings'] = $conn->query("SELECT COUNT(*) FROM BUILDINGS WHERE LOCATION_ID = $loc_id")->fetchColumn();
-        $stats['pens'] = $conn->query("SELECT COUNT(*) FROM PENS p JOIN BUILDINGS b ON p.BUILDING_ID = b.BUILDING_ID WHERE b.LOCATION_ID = $loc_id")->fetchColumn();
+        $stats['buildings'] = $conn->query("SELECT COUNT(*) FROM buildings WHERE LOCATION_ID = $loc_id")->fetchColumn();
+        $stats['pens'] = $conn->query("SELECT COUNT(*) FROM pens p JOIN buildings b ON p.BUILDING_ID = b.BUILDING_ID WHERE b.LOCATION_ID = $loc_id")->fetchColumn();
         $stats['active_animals'] = $conn->query("SELECT COUNT(*) FROM animal_records WHERE IS_ACTIVE = 1 AND CURRENT_STATUS = 'Active' AND LOCATION_ID = $loc_id")->fetchColumn();
         
         // Comprehensive Transactions Today (Purchases, Feeds, Meds, Vacs, Vits, Checkups, Misc Fees)
         $t_query = "SELECT 
-            (SELECT COUNT(*) FROM ITEMS WHERE DATE(CREATED_AT) = CURDATE() AND LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM feed_transactions t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.TRANSACTION_DATE) = CURDATE() AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM treatment_transactions t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.TRANSACTION_DATE) = CURDATE() AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM vaccination_records t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.VACCINATION_DATE) = CURDATE() AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM vitamins_supplements_transactions t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.TRANSACTION_DATE) = CURDATE() AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM check_ups t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.CHECKUP_DATE) = CURDATE() AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM animal_misc_fees t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.CREATED_AT) = CURDATE() AND a.LOCATION_ID = $loc_id)";
-        $stats['todays_trans'] = $conn->query($t_query)->fetchColumn();
+        $stats['todays_trans'] = $conn->query($t_query)->fetchColumn() + farm_purchase_count($conn, $today, $today, $loc_id);
         
     } else {
         // Super Admin Stats (All Locations)
-        $stats['farms'] = $conn->query("SELECT COUNT(*) FROM LOCATIONS")->fetchColumn();
-        $stats['buildings'] = $conn->query("SELECT COUNT(*) FROM BUILDINGS")->fetchColumn();
-        $stats['pens'] = $conn->query("SELECT COUNT(*) FROM PENS")->fetchColumn();
+        $stats['farms'] = $conn->query("SELECT COUNT(*) FROM locations")->fetchColumn();
+        $stats['buildings'] = $conn->query("SELECT COUNT(*) FROM buildings")->fetchColumn();
+        $stats['pens'] = $conn->query("SELECT COUNT(*) FROM pens")->fetchColumn();
         $stats['active_animals'] = $conn->query("SELECT COUNT(*) FROM animal_records WHERE IS_ACTIVE = 1 AND CURRENT_STATUS = 'Active'")->fetchColumn();
         
         // Comprehensive Transactions Today (All Locations)
         $t_query = "SELECT 
-            (SELECT COUNT(*) FROM ITEMS WHERE DATE(CREATED_AT) = CURDATE()) +
             (SELECT COUNT(*) FROM feed_transactions WHERE DATE(TRANSACTION_DATE) = CURDATE()) +
             (SELECT COUNT(*) FROM treatment_transactions WHERE DATE(TRANSACTION_DATE) = CURDATE()) +
             (SELECT COUNT(*) FROM vaccination_records WHERE DATE(VACCINATION_DATE) = CURDATE()) +
             (SELECT COUNT(*) FROM vitamins_supplements_transactions WHERE DATE(TRANSACTION_DATE) = CURDATE()) +
             (SELECT COUNT(*) FROM check_ups WHERE DATE(CHECKUP_DATE) = CURDATE()) +
             (SELECT COUNT(*) FROM animal_misc_fees WHERE DATE(CREATED_AT) = CURDATE())";
-        $stats['todays_trans'] = $conn->query($t_query)->fetchColumn();
+        $stats['todays_trans'] = $conn->query($t_query)->fetchColumn() + farm_purchase_count($conn, $today, $today);
     }
 } catch (Exception $e) {
     error_log("Dashboard stats error: " . $e->getMessage());
@@ -298,20 +298,37 @@ try {
     
     <div class="management-grid">
         
-        <a href="purchase_dashboard.php" class="management-card">
+        <a href="animal_purchase.php" class="management-card">
             <div class="card-icon purchases"><i class="fa-solid fa-cart-shopping"></i></div>
-            <h3 class="card-title">Purchases Dashboard</h3>
-            <p class="card-description">Record procurement transactions, manage supplier information, and track costs for farm supplies and equipment.</p>
+            <h3 class="card-title">Animal Purchases</h3>
+            <p class="card-description">Buy animals: register them on the farm and record the supplier's bill or the payment in Accounting in one step.</p>
             <div class="transaction-fields">
                 <div class="field-list">
                     <div class="field-title">Data Matrix:</div>
-                    Date • Category • Item Name • Quantity • Unit Cost • Total Cost
+                    Date • Supplier • Tag No • Sex • Weight • Cost • Bill or Payment
                 </div>
             </div>
             <div class="card-stats">
-                <div class="card-action">Procurement <i class="fa-solid fa-arrow-right"></i></div>
+                <div class="card-action">Purchase Animals <i class="fa-solid fa-arrow-right"></i></div>
             </div>
         </a>
+
+        <?php if (farm_books_allowed()): ?>
+        <a href="<?= htmlspecialchars(farm_books_url('inv.center')) ?>" class="management-card">
+            <div class="card-icon purchases"><i class="fa-solid fa-boxes-stacked"></i></div>
+            <h3 class="card-title">Supplies &amp; Inventory</h3>
+            <p class="card-description">Feeds, medicines, vaccines, vitamins and every other farm supply are bought, received and counted in Accounting.</p>
+            <div class="transaction-fields">
+                <div class="field-list">
+                    <div class="field-title">In Accounting:</div>
+                    Receive Items • Enter Bills • Write Checks • Adjust Quantity • Transfer Inventory
+                </div>
+            </div>
+            <div class="card-stats">
+                <div class="card-action">Open Inventory Center <i class="fa-solid fa-arrow-right"></i></div>
+            </div>
+        </a>
+        <?php endif; ?>
 
         <a href="single_feed_management.php" class="management-card">
             <div class="card-icon feeding"><i class="fa-solid fa-bowl-food"></i></div>

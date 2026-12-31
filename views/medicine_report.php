@@ -8,7 +8,7 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('medicine_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // --- 1. GET FILTER INPUTS ---
 $date_from    = $_GET['date_from'] ?? '';
@@ -19,40 +19,16 @@ $search_term  = $_GET['search'] ?? '';
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
-    // --- 2. BUILD SQL QUERY ---
-    $sql = "SELECT 
-            s.SUPPLY_ID,
-            s.SUPPLY_NAME,
-            s.TOTAL_STOCK,
-            s.TOTAL_COST,
-            s.UNIT_ID,
-            u.UNIT_NAME, 
-            DATE_FORMAT(s.DATE_UPDATED, '%m/%d/%Y %h:%i %p') as LAST_UPDATED_FMT,
-            DATE_FORMAT(s.DATE_CREATED, '%m/%d/%Y') as DATE_CREATED_FMT
-        FROM MEDICINES s
-        LEFT JOIN UNITS u ON s.UNIT_ID = u.UNIT_ID
-        WHERE 1=1";
-
-    $params = [];
-
-    // Filter: Date Range (Updated Date)
-    if ($date_from && $date_to) {
-        $sql .= " AND s.DATE_UPDATED BETWEEN :date_from AND :date_to";
-        $params[':date_from'] = $date_from . ' 00:00:00';
-        $params[':date_to']   = $date_to . ' 23:59:59';
-    }
-
-    // Filter: Search Name
-    if ($search_term) {
-        $sql .= " AND s.SUPPLY_NAME LIKE :search";
-        $params[':search'] = "%$search_term%";
-    }
-
-    $sql .= " ORDER BY s.TOTAL_STOCK ASC"; // Show lowest stock first
-
-    $stmt = $conn->prepare($sql);
-    $stmt->execute($params);
-    $raw_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // --- 2. STOCK ---
+    // Stock of the inventory in the books (the farm's stock tables were replaced by it)
+    $raw_data = farm_stock_report($conn, 'medication', [
+        'location_id' => null,
+        'date_from'   => ($date_from && $date_to) ? $date_from : null,
+        'date_to'     => ($date_from && $date_to) ? $date_to : null,
+        'search'      => $search_term,
+        'by_location' => false,
+    ]);
+    usort($raw_data, fn($a, $b) => $a['TOTAL_STOCK'] <=> $b['TOTAL_STOCK']); // lowest stock first
 
     // --- 3. PROCESS DATA & LOGIC (PHP Side) ---
     $medicines = [];

@@ -10,7 +10,6 @@ include '../security/checkAccess.php';
 checkAccess('group_mortality'); 
 $page = "transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php'; // ADDED LOCATION FUNCTION
 
 
@@ -19,15 +18,16 @@ try {
 
     // Fetch Locations based on user restriction
     if ($USER_LOCATION_ != 1000) {
-        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
+        $stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
         $stmt->execute([$USER_LOCATION_]);
         $locs = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } else {
-        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $locs = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
     }
 
     // Fetch Buyers for Dropdown (NEW)
-    $buyers = $conn->query("SELECT FULL_NAME FROM buyers WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+    require_once __DIR__ . "/../config/FarmBooks.php";
+    $buyers = farm_buyers($conn);   // customers of the books
 
 } catch (Exception $e) {
     // Handle error silently

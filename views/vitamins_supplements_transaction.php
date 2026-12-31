@@ -11,7 +11,7 @@ include '../security/checkAccess.php';
 checkAccess('vitamins_supplements');
 $page="transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 
 
@@ -26,13 +26,12 @@ try {
                           a.TAG_NO,
                           a.ANIMAL_ID,
                           a.LOCATION_ID, a.BUILDING_ID, a.PEN_ID,
-                          v.SUPPLY_NAME AS ITEM_NAME,
-                          v.SUPPLY_ID AS ITEM_ID,
-                          u.UNIT_ABBR
-                          FROM VITAMINS_SUPPLEMENTS_TRANSACTIONS t
-                          LEFT JOIN ANIMAL_RECORDS a ON t.ANIMAL_ID = a.ANIMAL_ID
-                          LEFT JOIN VITAMINS_SUPPLEMENTS v ON t.ITEM_ID = v.SUPPLY_ID
-                          LEFT JOIN UNITS u ON v.UNIT_ID = u.UNIT_ID
+                          COALESCE(v.name, 'Item no longer listed') AS ITEM_NAME,
+                          t.ITEM_ID AS ITEM_ID,
+                          v.unit AS UNIT_ABBR
+                          FROM vitamins_supplements_transactions t
+                          LEFT JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID
+                          LEFT JOIN items v ON v.id = t.ITEM_ID
                           ORDER BY t.TRANSACTION_DATE DESC, t.VST_ID DESC";
     
     $stmt = $conn->prepare($transactions_sql);
@@ -40,19 +39,13 @@ try {
     $transactions_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 2. Fetch Locations (Level 1 Cascade)
-    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC";
+    $locations_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC";
     $stmt = $conn->prepare($locations_sql);
     $stmt->execute();
     $locations = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 3. Fetch Available Vitamins
-    $items_sql = "SELECT v.SUPPLY_ID AS ITEM_ID, v.SUPPLY_NAME AS ITEM_NAME, v.TOTAL_STOCK AS TOTAL_QTY, u.UNIT_ABBR
-                  FROM VITAMINS_SUPPLEMENTS v
-                  LEFT JOIN UNITS u ON v.UNIT_ID = u.UNIT_ID
-                  ORDER BY v.SUPPLY_NAME ASC";
-    $stmt = $conn->prepare($items_sql);
-    $stmt->execute();
-    $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $items = farm_use_item_options($conn, 'vitamins');   // inventory of the books, stock per location
 
 } catch (Exception $e) {
     $transactions_data = [];
@@ -240,7 +233,7 @@ try {
                         <div class="form-row-cascading">
                             <div class="form-group">
                                 <label for="location_id">Location</label>
-                                <select id="location_id" onchange="loadBuildings(this.value)">
+                                <select id="location_id" onchange="loadBuildings(this.value); updateStockInfo();">
                                     <option value="">Select...</option>
                                     <?php foreach($locations as $loc): ?>
                                         <option value="<?= $loc['LOCATION_ID'] ?>"><?= $loc['LOCATION_NAME'] ?></option>
@@ -273,9 +266,11 @@ try {
                             <label>Vitamin/Supplement <span>*</span></label>
                             <select id="item" name="item_id" required onchange="updateStockInfo()">
                                 <option value="">Select Supplement</option>
-                                <?php foreach($items as $i): 
-                                    echo "<option value='".$i['ITEM_ID']."' data-quantity='".($i['TOTAL_QTY']??0)."' data-units='".($i['UNIT_ABBR']??'')."'>".$i['ITEM_NAME']."</option>"; 
-                                endforeach; ?>
+                                <?php foreach($items as $i): ?>
+                                    <option value="<?= (int)$i['ITEM_ID'] ?>" data-quantity="<?= (float)$i['TOTAL_QTY'] ?>"
+                                            data-stock="<?= htmlspecialchars(json_encode($i['BY_LOCATION'])) ?>"
+                                            data-units="<?= htmlspecialchars($i['UNIT_ABBR'] ?? '') ?>"><?= htmlspecialchars($i['ITEM_NAME']) ?> (<?= farm_qty($i['TOTAL_QTY'], $i['UNIT_ABBR']) ?>)</option>
+                                <?php endforeach; ?>
                             </select>
                             <div id="stock-info" class="stock-info" style="display:none;"></div>
                         </div>
@@ -421,11 +416,15 @@ try {
             
             if(!sel.value) { info.style.display = 'none'; return; }
             
-            const qty = parseFloat(opt.dataset.quantity);
+            // stock at the animal's location when one is chosen (the supplement is taken from that location's stock)
+            const locId = document.getElementById('location_id').value;
+            let byLoc = {};
+            try { byLoc = JSON.parse(opt.dataset.stock || '{}') || {}; } catch (e) { byLoc = {}; }
+            const qty = locId ? (parseFloat(byLoc[locId]) || 0) : (parseFloat(opt.dataset.quantity) || 0);
             const unit = opt.dataset.units;
             document.getElementById('units_used_span').textContent = `(${unit})`;
             
-            info.textContent = `📦 Available Stock: ${qty} ${unit}`;
+            info.textContent = (locId ? 'Available at this location: ' : 'Available at all locations: ') + `${qty} ${unit}`;
             info.className = `stock-info ${qty < 10 ? 'low-stock' : ''}`;
             info.style.display = 'block';
         }

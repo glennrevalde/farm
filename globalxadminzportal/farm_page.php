@@ -1,7 +1,11 @@
 <?php
 // globalxadminzportal/farm_page.php
 session_start();
-if (!isset($_SESSION['is_global']) || $_SESSION['is_global'] !== 1) { header('Location: login.php'); exit; }
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
+if (!isset($_SESSION['user_id'])) { header('Location: login.php'); exit; }
+if ((int)($_SESSION['is_global'] ?? 0) !== 1) { header('Location: my_farms.php'); exit; }
 
 require_once '../config/SadminConnection.php';
 
@@ -14,9 +18,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     header('Content-Type: application/json');
     try {
         if ($_POST['action'] === 'update_farm') {
-            $fid     = $_POST['farm_id'];
-            $fname   = trim($_POST['farm_name']);
-            $fstatus = (int)$_POST['farm_status'];
+            $fid     = (int)($_POST['farm_id'] ?? 0);
+            $fname   = trim($_POST['farm_name'] ?? '');
+            $fstatus = (int)($_POST['farm_status'] ?? 0);
+            if (!$fid || $fname === '' || !in_array($fstatus, [0, 1], true)) {
+                throw new Exception('Farm name and a valid status are required.');
+            }
             
             $stmt = $conn->prepare("UPDATE farms SET farm_name = ?, farm_status = ? WHERE farm_id = ?");
             $stmt->execute([$fname, $fstatus, $fid]);
@@ -26,7 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
         
         if ($_POST['action'] === 'delete_farm') {
-            $fid = $_POST['farm_id'];
+            $fid = (int)($_POST['farm_id'] ?? 0);
             
             // Soft Delete: Set status to -1
             $stmt = $conn->prepare("UPDATE farms SET farm_status = -1 WHERE farm_id = ?");
@@ -37,7 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
 
         if ($_POST['action'] === 'restore_farm') {
-            $fid = $_POST['farm_id'];
+            $fid = (int)($_POST['farm_id'] ?? 0);
             
             // Restore: Set status to 0 (Inactive) so the admin can safely review it before fully activating
             $stmt = $conn->prepare("UPDATE farms SET farm_status = 0 WHERE farm_id = ?");
@@ -511,6 +518,7 @@ $is_global = $_SESSION['is_global'] ?? 0;
             }
         }
     </style>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
 </head>
 <body>
 
@@ -575,7 +583,7 @@ $is_global = $_SESSION['is_global'] ?? 0;
     <div class="stats-grid">
 
         <div class="stat-card green">
-            <div class="stat-icon">🌾</div>
+            <div class="stat-icon"><i class="fa-solid fa-seedling" aria-hidden="true"></i></div>
             <div class="stat-label">Total Farms</div>
             <div class="stat-value"><?= $total_farms ?></div>
             <div class="stat-sub">All registered farms</div>
@@ -589,7 +597,7 @@ $is_global = $_SESSION['is_global'] ?? 0;
         </div>
 
         <div class="stat-card blue">
-            <div class="stat-icon">👤</div>
+            <div class="stat-icon"><i class="fa-solid fa-user" aria-hidden="true"></i></div>
             <div class="stat-label">Total Admins</div>
             <div class="stat-value"><?= $total_users ?></div>
             <div class="stat-sub">All registered admins</div>
@@ -603,21 +611,21 @@ $is_global = $_SESSION['is_global'] ?? 0;
         </div>
 
         <div class="stat-card purple">
-            <div class="stat-icon">🛡️</div>
+            <div class="stat-icon"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></div>
             <div class="stat-label">Approved Admins</div>
             <div class="stat-value"><?= $approved_users ?></div>
             <div class="stat-sub">Active accounts</div>
         </div>
 
         <div class="stat-card orange">
-            <div class="stat-icon">👑</div>
+            <div class="stat-icon"><i class="fa-solid fa-user-tie" aria-hidden="true"></i></div>
             <div class="stat-label">System Owner</div>
             <div class="stat-value"><?= $incharge_users ?></div>
             <div class="stat-sub">Assigned as System Owner</div>
         </div>
 
         <div class="stat-card red">
-            <div class="stat-icon">📌</div>
+            <div class="stat-icon"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i></div>
             <div class="stat-label">My Farms</div>
             <div class="stat-value"><?= $my_farms_count ?></div>
             <div class="stat-sub">Assigned to you</div>
@@ -637,11 +645,15 @@ $is_global = $_SESSION['is_global'] ?? 0;
                 Farm Registry
             </div>
             
-            <div style="display: flex; gap: 10px;">
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                 <button type="button" class="btn-archive" onclick="openArchiveModal()">
                     <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"></path></svg>
                     View Archive
                 </button>
+                <a href="updateFarmDatabases.php" class="btn-archive" style="text-decoration:none;" title="Bring the farm databases up to date after new program files are installed">
+                    <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7c0-1.66 3.58-3 8-3s8 1.34 8 3-3.58 3-8 3-8-1.34-8-3zm0 0v10c0 1.66 3.58 3 8 3s8-1.34 8-3V7M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>
+                    Update Databases
+                </a>
                 <a href="create_client_farm.php" class="btn-new">
                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                     New Farm
@@ -676,7 +688,7 @@ $is_global = $_SESSION['is_global'] ?? 0;
             ?>
                 <tr class="empty-row">
                     <td colspan="5">
-                        <span class="empty-icon">🌾</span>
+                        <span class="empty-icon"><i class="fa-solid fa-seedling" aria-hidden="true"></i></span>
                         No farms registered yet. <a href="create_client_farm.php" style="color:var(--accent);font-weight:700;">Create one →</a>
                     </td>
                 </tr>
@@ -725,7 +737,7 @@ $is_global = $_SESSION['is_global'] ?? 0;
     <div class="modal-content">
         <div class="modal-header">
             <h2>Edit Farm Details</h2>
-            <button class="modal-close" onclick="closeEditModal()">✕</button>
+            <button class="modal-close" onclick="closeEditModal()" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         </div>
         <form id="editForm" onsubmit="submitEditFarm(event)">
             <div class="modal-body">
@@ -757,7 +769,7 @@ $is_global = $_SESSION['is_global'] ?? 0;
     <div class="modal-content large">
         <div class="modal-header">
             <h2>Archived Farms</h2>
-            <button class="modal-close" onclick="closeArchiveModal()">✕</button>
+            <button class="modal-close" onclick="closeArchiveModal()" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         </div>
         <div class="modal-body" style="padding: 0;">
             <table>
@@ -848,7 +860,7 @@ $is_global = $_SESSION['is_global'] ?? 0;
 
     // --- DELETE FARM ---
     function deleteFarm(id) {
-        if(!confirm("⚠️ Are you sure you want to delete this farm?\n\nThis will archive the farm and hide it from all views. It cannot be easily undone.")) {
+        if(!confirm("Are you sure you want to delete this farm?\n\nThis will archive the farm and hide it from all views. It cannot be easily undone.")) {
             return;
         }
 

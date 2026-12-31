@@ -1,7 +1,10 @@
 <?php
 // process/saveCostTransfer.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['cost_transfer']);
 header('Content-Type: application/json');
 
 function getFloat($val) { return floatval($val ?: 0); }
@@ -46,12 +49,33 @@ $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
 $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
 try {
-    $sow_id = $_POST['sow_id'] ?? null;
-    $boar_id = !empty($_POST['boar_id']) ? $_POST['boar_id'] : null;
+    $sow_id = !empty($_POST['sow_id']) ? (int)$_POST['sow_id'] : null;
+    $boar_id = !empty($_POST['boar_id']) ? (int)$_POST['boar_id'] : null;
     $piglet_ids = json_decode($_POST['piglet_ids'] ?? '[]', true);
-    
-    $input_sow_cost = getFloat($_POST['sow_cost']);
-    $input_boar_cost = getFloat($_POST['boar_cost']);
+    // each piglet once, and never a parent of this transfer
+    $piglet_ids = is_array($piglet_ids) ? array_values(array_unique(array_filter(array_map('intval', $piglet_ids)))) : [];
+    $piglet_ids = array_values(array_diff($piglet_ids, array_filter([$sow_id, $boar_id])));
+
+    $input_sow_cost = round(getFloat($_POST['sow_cost'] ?? 0), 2);
+    $input_boar_cost = round(getFloat($_POST['boar_cost'] ?? 0), 2);
+    if ($input_sow_cost < 0 || $input_boar_cost < 0) {
+        throw new Exception('The amounts to transfer cannot be negative.');
+    }
+    if ($input_sow_cost > 0 && !$sow_id) {
+        throw new Exception('Choose the sow the cost comes from.');
+    }
+    if ($input_boar_cost > 0 && !$boar_id) {
+        throw new Exception('Choose the boar the cost comes from.');
+    }
+
+    $conn->beginTransaction();
+
+    // Lock the parent rows before reading their cost ledgers so two concurrent
+    // transfers cannot both pass the availability check and over-draw a parent
+    $lockStmt = $conn->prepare("SELECT ANIMAL_ID FROM animal_records WHERE ANIMAL_ID = ? FOR UPDATE");
+    foreach ([$sow_id, $boar_id] as $lock_id) {
+        if ($lock_id) $lockStmt->execute([$lock_id]);
+    }
 
     // 1. Calculate Available Total Costs
     $avail_sow_total = getTotalTransferableCosts($conn, $sow_id);
@@ -69,11 +93,13 @@ try {
 
     if (empty($piglet_ids)) throw new Exception("No piglets selected.");
     if ($total_amount <= 0) throw new Exception("Total amount must be greater than zero.");
+    // the piglets must be on the farm (a sold or dead piglet's cost has already left the books)
+    farm_lock_active_animals($conn, $piglet_ids, 'The transfer');
 
     $count = count($piglet_ids);
-    $cost_per_head = $total_amount / $count;
-
-    $conn->beginTransaction();
+    $cost_per_head = round($total_amount / $count, 2);
+    // to the cent: the piglets' shares add up to the amount transferred
+    $shares = FarmBooks::split(round($total_amount, 2), array_fill_keys($piglet_ids, 1));
 
     // A. Log Transfer (Historical Record)
     $logStmt = $conn->prepare("INSERT INTO cost_transfers (SOW_ID, BOAR_ID, SOW_COST, BOAR_COST, TOTAL_AMOUNT, PIGLET_COUNT, COST_PER_HEAD, CREATED_BY) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
@@ -83,7 +109,7 @@ try {
     // B. Distribute to Piglets
     $updateStmt = $conn->prepare("UPDATE animal_records SET ACQUISITION_COST = ACQUISITION_COST + ? WHERE ANIMAL_ID = ?");
     foreach ($piglet_ids as $pid) {
-        $updateStmt->execute([$cost_per_head, $pid]);
+        $updateStmt->execute([$shares[$pid] ?? 0, $pid]);
     }
 
     // --------------------------------------------------------
@@ -106,6 +132,31 @@ try {
         $desc_boar = "Transfer: Cost to Piglets ($ref)";
         $opStmt->execute([$boar_id, $neg_boar, $desc_boar]);
     }
+
+    // --------------------------------------------------------
+    // C2. BOOK VALUES: the same share of each parent's book value (what the books carry for it under Livestock)
+    //     moves to the piglets. Livestock as a whole does not change, so nothing is posted to the books.
+    // --------------------------------------------------------
+    $entries = [];
+    $moved = 0.0;
+    foreach ([[$sow_id, $input_sow_cost, $avail_sow_total, 'Sow'], [$boar_id, $input_boar_cost, $avail_boar_total, 'Boar']] as [$pid0, $amt, $avail, $who]) {
+        if (!$pid0 || $amt <= 0 || $avail <= 0) continue;
+        $bv = FarmBooks::bookValue($conn, (int)$pid0);
+        if ($bv <= 0) continue;
+        $share = round(min($bv, $bv * $amt / $avail), 2);
+        if ($share < 0.01) continue;
+        $entries[] = ['animal_id' => (int)$pid0, 'date' => null, 'type' => 'transfer_out', 'amount' => -$share, 'txn_id' => null,
+                      'source_table' => 'cost_transfers', 'source_id' => $transfer_id, 'notes' => "$who cost to piglets ($ref)"];
+        $moved += $share;
+    }
+    if ($moved > 0) {
+        $weights = array_fill_keys(array_map('intval', $piglet_ids), 1);
+        foreach (FarmBooks::split(round($moved, 2), $weights) as $pid => $part) {
+            $entries[] = ['animal_id' => (int)$pid, 'date' => null, 'type' => 'transfer_in', 'amount' => $part, 'txn_id' => null,
+                          'source_table' => 'cost_transfers', 'source_id' => $transfer_id, 'notes' => "Cost from parents ($ref)"];
+        }
+    }
+    FarmBooks::addBookEntries($conn, $entries);
 
     // D. Insert Audit Log (Inside Transaction)
     $audit_action = "COST_TRANSFER";

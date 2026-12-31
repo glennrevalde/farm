@@ -12,32 +12,25 @@ include '../security/checkAccess.php';
 checkAccess('vaccination');
 $page = "transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     // 1. Retrieve Veterinarians
-    $vets_sql = "SELECT FULL_NAME FROM VETERINARIANS WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC";
+    $vets_sql = "SELECT FULL_NAME FROM veterinarians WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC";
     $stmt = $conn->prepare($vets_sql);
     $stmt->execute();
     $vets_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 2. Retrieve Locations for Cascading Filter
-    $loc_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC";
+    $loc_sql = "SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC";
     $stmt = $conn->prepare($loc_sql);
     $stmt->execute();
     $locations_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 3. Retrieve Vaccines from Inventory (With Expiration)
-    $vac_sql = "SELECT SUPPLY_ID, SUPPLY_NAME, TOTAL_STOCK, EXPIRATION_DATE, u.UNIT_ABBR, v.UNIT_ID 
-                FROM VACCINES v 
-                LEFT JOIN UNITS u ON v.UNIT_ID = u.UNIT_ID 
-                WHERE TOTAL_STOCK > 0 -- Optional: Only show available
-                ORDER BY SUPPLY_NAME ASC, EXPIRATION_DATE ASC";
-    $stmt = $conn->prepare($vac_sql);
-    $stmt->execute();
-    $vaccines_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $vaccines_data = farm_use_item_options($conn, 'vaccination');   // inventory of the books, stock per location
 
 } catch (Exception $e) {
     $vets_data = [];
@@ -312,20 +305,19 @@ try {
                                 v.ANIMAL_ID,
                                 v.ITEM_ID, 
                                 v.QUANTITY,
-                                v.UNIT_ID,
+                                NULL AS UNIT_ID,
                                 a.TAG_NO,
-                                vac.SUPPLY_NAME AS VACCINE_NAME,
+                                COALESCE(vac.name, 'Item no longer listed') AS VACCINE_NAME,
                                 l.LOCATION_ID, l.LOCATION_NAME,
                                 b.BUILDING_ID, b.BUILDING_NAME,
                                 p.PEN_ID, p.PEN_NAME,
-                                u.UNIT_ABBR
-                              FROM VACCINATION_RECORDS v
-                              LEFT JOIN ANIMAL_RECORDS a ON v.ANIMAL_ID = a.ANIMAL_ID
-                              LEFT JOIN VACCINES vac ON v.ITEM_ID = vac.SUPPLY_ID
-                              LEFT JOIN LOCATIONS l ON a.LOCATION_ID = l.LOCATION_ID
-                              LEFT JOIN BUILDINGS b ON a.BUILDING_ID = b.BUILDING_ID
-                              LEFT JOIN PENS p ON a.PEN_ID = p.PEN_ID
-                              LEFT JOIN UNITS u ON v.UNIT_ID = u.UNIT_ID
+                                vac.unit AS UNIT_ABBR
+                              FROM vaccination_records v
+                              LEFT JOIN animal_records a ON v.ANIMAL_ID = a.ANIMAL_ID
+                              LEFT JOIN items vac ON vac.id = v.ITEM_ID
+                              LEFT JOIN locations l ON a.LOCATION_ID = l.LOCATION_ID
+                              LEFT JOIN buildings b ON a.BUILDING_ID = b.BUILDING_ID
+                              LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID
                               ORDER BY v.VACCINATION_DATE ASC";
                               
                     $stmt = $conn->prepare($query);
@@ -416,7 +408,7 @@ try {
                         <div class="form-row-cascading">
                             <div class="form-group">
                                 <label>Location</label>
-                                <select id="location_id" onchange="loadBuildings(this.value)">
+                                <select id="location_id" onchange="loadBuildings(this.value); updateStockInfo();">
                                     <option value="">Select Location</option>
                                     <?php foreach($locations_data as $loc): ?>
                                         <option value="<?php echo $loc['LOCATION_ID']; ?>"><?php echo htmlspecialchars($loc['LOCATION_NAME']); ?></option>
@@ -450,17 +442,16 @@ try {
                         
                         <div class="form-row">
                             <div class="form-group">
-                                <label>Vaccine (Name - Stock - Exp) <span style="color:#f87171">*</span></label>
+                                <label>Vaccine (Name - Stock on hand) <span style="color:#f87171">*</span></label>
                                 <select id="vaccine_item_id" name="vaccine_item_id" required onchange="updateStockInfo()">
                                     <option value="">Select Vaccine from Inventory</option>
-                                    <?php foreach($vaccines_data as $vac): 
-                                        $expiry = $vac['EXPIRATION_DATE'] ? date('M Y', strtotime($vac['EXPIRATION_DATE'])) : 'No Exp';
-                                    ?>
-                                        <option value="<?php echo $vac['SUPPLY_ID']; ?>" 
-                                            data-quantity="<?php echo $vac['TOTAL_STOCK'] ?? 0; ?>"
-                                            data-units="<?php echo $vac['UNIT_ABBR'] ?? 'units'; ?>"
-                                            data-unit-id="<?php echo $vac['UNIT_ID']; ?>">
-                                            <?php echo htmlspecialchars($vac['SUPPLY_NAME']); ?> (<?php echo $vac['TOTAL_STOCK']; ?> <?php echo $vac['UNIT_ABBR']; ?>) - Exp: <?php echo $expiry; ?>
+                                    <?php foreach($vaccines_data as $vac): ?>
+                                        <option value="<?php echo (int)$vac['ITEM_ID']; ?>" 
+                                            data-quantity="<?php echo (float)$vac['TOTAL_QTY']; ?>"
+                                            data-stock="<?php echo htmlspecialchars(json_encode($vac['BY_LOCATION'])); ?>"
+                                            data-units="<?php echo htmlspecialchars($vac['UNIT_ABBR'] ?? 'units'); ?>"
+                                            data-unit-id="">
+                                            <?php echo htmlspecialchars($vac['ITEM_NAME']); ?> (<?php echo farm_qty($vac['TOTAL_QTY'], $vac['UNIT_ABBR']); ?>)
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
@@ -637,14 +628,18 @@ try {
                 return;
             }
 
-            const quantity = parseFloat(selectedOption.dataset.quantity) || 0;
+            // stock at the animal's location when one is chosen (the vaccine is taken from that location's stock)
+            const locId = document.getElementById('location_id').value;
+            let byLoc = {};
+            try { byLoc = JSON.parse(selectedOption.dataset.stock || '{}') || {}; } catch (e) { byLoc = {}; }
+            const quantity = locId ? (parseFloat(byLoc[locId]) || 0) : (parseFloat(selectedOption.dataset.quantity) || 0);
             const units = selectedOption.dataset.units || 'units';
             const unitId = selectedOption.dataset.unitId || '';
             
             unitsSpan.textContent = `(${units})`;
             unitIdInput.value = unitId;
             
-            let stockText = '📦 Available Stock: ' + quantity.toFixed(2) + ' ' + units;
+            let stockText = (locId ? 'Available at this location: ' : 'Available at all locations: ') + quantity.toFixed(2) + ' ' + units;
             let isLowStock = quantity < 10;
 
             stockInfo.textContent = stockText;

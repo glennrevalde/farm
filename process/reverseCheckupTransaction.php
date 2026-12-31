@@ -1,8 +1,10 @@
 <?php
 // process/reverseCheckupTransaction.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 
 // User Context
 $user_id = $_SESSION['user']['USER_ID'] ?? 1;
@@ -26,7 +28,8 @@ try {
     $sql = "SELECT c.*, a.TAG_NO 
             FROM check_ups c
             LEFT JOIN animal_records a ON c.ANIMAL_ID = a.ANIMAL_ID
-            WHERE c.CHECKUP_DATE = ?";
+            WHERE c.CHECKUP_DATE = ?
+            FOR UPDATE";
     $stmt = $conn->prepare($sql);
     $stmt->execute([$target_date]);
     $batch_transactions = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -40,19 +43,18 @@ try {
     $animal_tags = [];
 
     // Prepared statement for removing financial impact (Operational Cost)
-    // Added 'description LIKE' safety check
-    $deleteOp = $conn->prepare("DELETE FROM operational_cost 
-                                WHERE animal_id = ? 
-                                AND datetime_created = ?
-                                AND description LIKE 'Check-up:%'");
+    // Check-up costs are written as "Checkup Cost (ID: {CHECK_UP_ID})" (see addCheckup / editCheckup / addBatchCheckup)
+    $deleteOp = $conn->prepare("DELETE FROM operational_cost
+                                WHERE animal_id = ?
+                                AND description = ?");
 
     // 2. Process each transaction in the batch
     foreach ($batch_transactions as $trans) {
         $animal_id = $trans['ANIMAL_ID'];
         $total_cost_removed += $trans['COST'];
-        
+
         // Remove Financial Impact from operational_cost
-        $deleteOp->execute([$animal_id, $target_date]);
+        $deleteOp->execute([$animal_id, "Checkup Cost (ID: " . $trans['CHECK_UP_ID'] . ")"]);
 
         // Track for logs
         $animal_tags[] = $trans['TAG_NO'];

@@ -1,11 +1,13 @@
 <?php
 // ../process/addCheckup.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 header('Content-Type: application/json');
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['check_ups']);
 
 // Get User Info (Safe Fallback)
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -35,7 +37,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         }
         
         // 1. Check if animal exists and fetch Tag No for Audit Log
-        $check_animal_sql = "SELECT TAG_NO FROM ANIMAL_RECORDS WHERE ANIMAL_ID = :animal_id";
+        $check_animal_sql = "SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = :animal_id";
         $check_stmt = $conn->prepare($check_animal_sql);
         $check_stmt->execute([':animal_id' => $animal_id]);
         
@@ -53,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
         // 2. INSERT CHECK_UP
         // The database column CHECKUP_DATE must be DATETIME to store time info
-        $sql = "INSERT INTO CHECK_UPS (ANIMAL_ID, VET_NAME, CHECKUP_DATE, REMARKS, COST) 
+        $sql = "INSERT INTO check_ups (ANIMAL_ID, VET_NAME, CHECKUP_DATE, REMARKS, COST) 
                 VALUES (:animal_id, :vet_name, :checkup_date, :remarks, :cost)";
         
         $stmt = $conn->prepare($sql);
@@ -97,7 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         
         $logDetails = "Added Check-up (ID: $new_checkup_id) for Animal Tag: $tag_no on $prettyDate (Vet: $vet_name, Cost: $cost)";
         
-        $log_sql = "INSERT INTO AUDIT_LOGS 
+        $log_sql = "INSERT INTO audit_logs 
                     (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                     VALUES 
                     (:user_id, :username, 'ADD_CHECKUP', 'CHECK_UPS', :details, :ip)";

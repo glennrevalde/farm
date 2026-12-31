@@ -1,10 +1,12 @@
 <?php
 // ../process/updateAnimalType.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_type']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -35,7 +37,7 @@ try {
     $conn->beginTransaction();
 
     // 2. Fetch Original Data (For Audit Log Comparison) and Lock Row
-    $sqlFetch = "SELECT ANIMAL_TYPE_NAME FROM ANIMAL_TYPE WHERE ANIMAL_TYPE_ID = :id FOR UPDATE";
+    $sqlFetch = "SELECT ANIMAL_TYPE_NAME FROM animal_type WHERE ANIMAL_TYPE_ID = :id FOR UPDATE";
     $fetch_stmt = $conn->prepare($sqlFetch);
     $fetch_stmt->execute([':id' => $animal_type_id]);
     
@@ -55,7 +57,7 @@ try {
     }
 
     // 4. Perform Update
-    $sqlUpdate = "UPDATE ANIMAL_TYPE SET ANIMAL_TYPE_NAME = :name WHERE ANIMAL_TYPE_ID = :id";
+    $sqlUpdate = "UPDATE animal_type SET ANIMAL_TYPE_NAME = :name WHERE ANIMAL_TYPE_ID = :id";
     $update_stmt = $conn->prepare($sqlUpdate);
     
     if (!$update_stmt->execute([':name' => $animal_type_name, ':id' => $animal_type_id])) {
@@ -65,7 +67,7 @@ try {
     // 5. Insert Audit Log
     $logDetails = "Updated Animal Type (ID: $animal_type_id). Name changed from '$original_name' to '$animal_type_name'.";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'EDIT_ANIMAL_TYPE', 'ANIMAL_TYPE', :details, :ip)";

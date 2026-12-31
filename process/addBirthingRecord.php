@@ -1,7 +1,9 @@
 <?php
 // process/addBirthingRecord.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['sow_cards']);
 header('Content-Type: application/json');
 
 // Ensure the request is POST
@@ -24,15 +26,28 @@ try {
     $mother_id = $_POST['animal_id'];
     $date = $_POST['date_farrowed'];
     $born = (int)$_POST['total_born'];
-    $active = (int)$_POST['active_count'] ?? 0;
-    $dead = (int)$_POST['dead_count'] ?? 0;
-    $mummy = (int)$_POST['mummified_count'] ?? 0;
+    $active = (int)($_POST['active_count'] ?? 0);
+    $dead = (int)($_POST['dead_count'] ?? 0);
+    $mummy = (int)($_POST['mummified_count'] ?? 0);
     
-    // 2. Calculate Parity (Count existing records + 1)
-    $stmtParity = $conn->prepare("SELECT COUNT(*) FROM sow_birthing_records WHERE ANIMAL_ID = ?");
+    // 2. Get Parity from the active BIRTHING status set by sowStatusAction.php.
+    //    Do NOT recalculate with COUNT(*)+1 — that ignores the user-supplied parity.
+    $stmtParity = $conn->prepare("
+        SELECT PARITY 
+        FROM sow_status_history 
+        WHERE ANIMAL_ID = ? AND STATUS_NAME = 'BIRTHING' AND IS_ACTIVE = 1
+        LIMIT 1
+    ");
     $stmtParity->execute([$mother_id]);
-    $current_count = $stmtParity->fetchColumn();
-    $parity = $current_count + 1;
+    $parity = $stmtParity->fetchColumn();
+
+    // Fallback: if for any reason no active BIRTHING status exists yet, use COUNT+1
+    if (!$parity) {
+        $stmtCount = $conn->prepare("SELECT COUNT(*) FROM sow_birthing_records WHERE ANIMAL_ID = ?");
+        $stmtCount->execute([$mother_id]);
+        $parity = (int)$stmtCount->fetchColumn() + 1;
+    }
+    $parity = (int)$parity;
 
     // 3. Fetch Mother's Info for Inheritance & Tag Generation
     $stmtMother = $conn->prepare("
@@ -48,14 +63,17 @@ try {
     }
 
     // --- FETCH FATHER (BOAR) ---
+    // Latest non-cancelled (not undone) service on or before the farrowing date
     $stmtFather = $conn->prepare("
         SELECT BOAR_ID 
         FROM sow_service_history 
         WHERE ANIMAL_ID = ? 
-        ORDER BY SERVICE_START_DATE DESC 
+          AND (IS_CANCELLED = 0 OR IS_CANCELLED IS NULL)
+          AND SERVICE_START_DATE <= ?
+        ORDER BY SERVICE_START_DATE DESC, SERVICE_ID DESC
         LIMIT 1
     ");
-    $stmtFather->execute([$mother_id]);
+    $stmtFather->execute([$mother_id, $date]);
     $father_id = $stmtFather->fetchColumn(); 
 
     if (!$father_id) { $father_id = null; }

@@ -22,75 +22,21 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('feeds_feeding_supplies_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+include '../functions/getUsersLocation.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 try {
     if (!$feed_id) throw new Exception("No Feed ID provided.");
 
-    // 1. Get Feed Details
-    $stmt = $conn->prepare("SELECT * FROM feeds WHERE FEED_ID = ?");
-    $stmt->execute([$feed_id]);
-    $feed = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$feed) throw new Exception("Feed not found.");
-
-    // 2. Build Combined Ledger
-    $ledger = [];
-
-    // --- A. Fetch Feedings (Usage) ---
-    $f_stmt = $conn->prepare("
-        SELECT 
-            ft.TRANSACTION_DATE AS raw_date,
-            DATE_FORMAT(ft.TRANSACTION_DATE, '%m/%d/%Y %h:%i %p') AS txn_date_fmt,
-            'Feeding Usage' AS txn_type,
-            'Deduct' AS effect,
-            ft.QUANTITY_KG AS qty,
-            CONCAT('Fed to: ', COALESCE(ar.TAG_NO, 'Group/Herd')) AS remarks
-        FROM feed_transactions ft
-        LEFT JOIN animal_records ar ON ft.ANIMAL_ID = ar.ANIMAL_ID
-        WHERE ft.FEED_ID = ?
-    ");
-    $f_stmt->execute([$feed_id]);
-    $feedings = $f_stmt->fetchAll(PDO::FETCH_ASSOC);
-    
-    // --- B. Fetch Adjustments (Manual updates, audits, etc.) ---
-    $a_stmt = $conn->prepare("
-        SELECT 
-            TRANSACTION_DATE AS raw_date,
-            DATE_FORMAT(TRANSACTION_DATE, '%m/%d/%Y %h:%i %p') AS txn_date_fmt,
-            CONCAT('Adjustment (', INPUT_MODE, ')') AS txn_type,
-            ADJUSTMENT_TYPE AS effect, 
-            QUANTITY AS qty,
-            CONCAT(REASON, IF(REMARKS != '', CONCAT(' - ', REMARKS), '')) AS remarks
-        FROM inventory_adjustments
-        WHERE CATEGORY = 'feed' AND REF_ID = ?
-    ");
-    $a_stmt->execute([$feed_id]);
-    $adjustments = $a_stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    // --- C. Fetch Confirmed Purchases (Additions) ---
-    // Matches the confirmed items by name to calculate total KG purchased
-    // Also fetches the expiration date for each specific batch
-    $p_stmt = $conn->prepare("
-        SELECT 
-            CREATED_AT AS raw_date,
-            DATE_FORMAT(DATE_OF_PURCHASE, '%m/%d/%Y') AS txn_date_fmt,
-            'Purchase' AS txn_type,
-            'Add' AS effect,
-            (QUANTITY * COALESCE(ITEM_NET_WEIGHT, 1)) AS qty,
-            CONCAT(
-                'Supplier: ', COALESCE(SUPPLIER, 'N/A'), 
-                ' | Ref: ', COALESCE(REFERENCE_NO, 'N/A'),
-                IF(EXPIRATION_DATE IS NOT NULL AND EXPIRATION_DATE != '0000-00-00', CONCAT(' | Exp: ', DATE_FORMAT(EXPIRATION_DATE, '%m/%d/%Y')), '')
-            ) AS remarks
-        FROM items
-        WHERE ITEM_NAME = ? AND STATUS = 1
-    ");
-    $p_stmt->execute([$feed['FEED_NAME']]);
-    $purchases = $p_stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    // Merge everything into a single ledger timeline
-    $ledger = array_merge($feedings, $adjustments, $purchases);
+    // 1. The item and 2. its stock ledger, from the inventory of the books
+    $ledger_location = isset($_GET['location_id']) && (int)$_GET['location_id'] > 0 ? (int)$_GET['location_id'] : null;
+    if ($USER_LOCATION_ != 1000) {
+        $ledger_location = (int)$USER_LOCATION_;   // a user of one location sees that location's stock only
+    }
+    $item_ledger = farm_item_ledger($conn, 'feed', (int)$feed_id, $ledger_location, 'Feeding Usage');
+    if (!$item_ledger) throw new Exception("Feed not found.");
+    $feed = $item_ledger['item'];
+    $ledger = $item_ledger['rows'];
 
     // 3. Sort Ledger by Date (Newest First)
     usort($ledger, function($a, $b) {

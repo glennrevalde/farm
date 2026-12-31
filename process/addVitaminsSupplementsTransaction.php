@@ -1,168 +1,99 @@
 <?php
-session_start();
+// process/addVitaminsSupplementsTransaction.php
+//
+// One vitamin / supplement given to one animal. It comes out of the accounting inventory at the animal's
+// location (an inventory adjustment that charges Livestock); its cost is recorded on the record, on the
+// animal's operational costs and on its book value.
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 error_reporting(0);
 ini_set('display_errors', 0);
-
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['vitamins_supplements']);
 
-// Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
 $ip_address = $_SERVER['REMOTE_ADDR'] ?? 'Unknown';
 
-$response = ['success' => false, 'message' => ''];
-
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-
-    $animal_id   = $_POST['animal_id'] ?? null;
-    $item_id     = $_POST['item_id'] ?? null; // ID from VITAMINS_SUPPLEMENTS
-    $dosage      = trim($_POST['dosage'] ?? '');
-    $quantity    = floatval($_POST['quantity_used'] ?? 0);
-    $trans_date  = $_POST['transaction_date'] ?? date('Y-m-d H:i:s');
-    $remarks     = trim($_POST['remarks'] ?? '');
-
-    // 1. Basic Validation
-    if (!$animal_id || !$item_id || $quantity <= 0) {
-        echo json_encode(['success' => false, 'message' => 'Missing fields or invalid quantity.']);
-        exit;
-    }
-
-    try {
-        if (!isset($conn)) {
-            throw new Exception("Database connection failed.");
-        }
-
-        // ---------------------------------------------------------
-        // START TRANSACTION
-        // ---------------------------------------------------------
-        $conn->beginTransaction();
-
-        // 2. Lock & Fetch Inventory Data (Including Cost)
-        $stockSql = "SELECT TOTAL_STOCK, TOTAL_COST, SUPPLY_NAME 
-                     FROM VITAMINS_SUPPLEMENTS 
-                     WHERE SUPPLY_ID = :id 
-                     FOR UPDATE";
-        $stockStmt = $conn->prepare($stockSql);
-        $stockStmt->execute([':id' => $item_id]);
-        
-        $stockRow = $stockStmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$stockRow) {
-            throw new Exception("Supplement item not found in inventory.");
-        }
-
-        $supply_name   = $stockRow['SUPPLY_NAME'];
-        $currentStock  = floatval($stockRow['TOTAL_STOCK']);
-        $currentValue  = floatval($stockRow['TOTAL_COST']);
-
-        // Check Stock Availability
-        if ($currentStock < $quantity) {
-            throw new Exception("Insufficient stock for {$supply_name}. Available: {$currentStock}");
-        }
-
-        // ---------------------------------------------------------
-        // 3. CALCULATE COST (Weighted Average)
-        // Unit Price = Total Value / Total Stock
-        // Transaction Cost = Unit Price * Quantity Used
-        // ---------------------------------------------------------
-        $price_per_unit = ($currentStock > 0) ? ($currentValue / $currentStock) : 0;
-        $transaction_cost = $price_per_unit * $quantity;
-
-        // 4. Get Animal Tag (For Log)
-        $tagStmt = $conn->prepare("SELECT TAG_NO FROM ANIMAL_RECORDS WHERE ANIMAL_ID = ?");
-        $tagStmt->execute([$animal_id]);
-        $animal_tag = $tagStmt->fetchColumn() ?: 'Unknown';
-
-        // 5. Update Inventory (Deduct Stock & Value)
-        $updateStockSql = "UPDATE VITAMINS_SUPPLEMENTS 
-                           SET TOTAL_STOCK = TOTAL_STOCK - :qty, 
-                               TOTAL_COST = TOTAL_COST - :cost_val,
-                               DATE_UPDATED = NOW() 
-                           WHERE SUPPLY_ID = :id";
-        
-        $updateStmt = $conn->prepare($updateStockSql);
-        if (!$updateStmt->execute([
-            ':qty' => $quantity, 
-            ':cost_val' => $transaction_cost,
-            ':id' => $item_id
-        ])) {
-            throw new Exception("Inventory update failed.");
-        }
-
-        // 6. Insert Transaction Record (With Cost)
-        $insertSql = "INSERT INTO VITAMINS_SUPPLEMENTS_TRANSACTIONS 
-                      (ANIMAL_ID, ITEM_ID, DOSAGE, QUANTITY_USED, TOTAL_COST, TRANSACTION_DATE, REMARKS, CREATED_AT) 
-                      VALUES 
-                      (:aid, :iid, :dos, :qty, :cost, :date, :rem, NOW())";
-
-        $stmt = $conn->prepare($insertSql);
-        $stmt->execute([
-            ':aid'  => $animal_id,
-            ':iid'  => $item_id,
-            ':dos'  => $dosage,
-            ':qty'  => $quantity,
-            ':cost' => $transaction_cost,
-            ':date' => $trans_date,
-            ':rem'  => $remarks
-        ]);
-
-        // ---------------------------------------------------------
-        // 7. INSERT INTO OPERATIONAL_COST (NEW)
-        // ---------------------------------------------------------
-        if ($transaction_cost > 0) {
-            $opSql = "INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) 
-                      VALUES (:animal_id, :cost, :desc, :date)";
-            $opStmt = $conn->prepare($opSql);
-            
-            $opDesc = "Vitamin: " . $supply_name . " (Qty: " . $quantity . ")";
-            
-            $opStmt->execute([
-                ':animal_id' => $animal_id,
-                ':cost'      => $transaction_cost,
-                ':desc'      => $opDesc,
-                ':date'      => $trans_date
-            ]);
-        }
-
-        // 8. Audit Log
-        $cost_fmt = number_format($transaction_cost, 2);
-        $logDetails = "Gave $quantity of $supply_name (Cost: ₱$cost_fmt) to Animal $animal_tag. Dosage: $dosage";
-
-        $logSql = "INSERT INTO AUDIT_LOGS 
-                   (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
-                   VALUES 
-                   (:uid, :uname, 'ADD_VITAMIN_TXN', 'VITAMINS_TRANSACTIONS', :det, :ip)";
-        
-        $conn->prepare($logSql)->execute([
-            ':uid' => $user_id, 
-            ':uname' => $username, 
-            ':det' => $logDetails, 
-            ':ip' => $ip_address
-        ]);
-
-        // 9. Commit
-        $conn->commit();
-        
-        echo json_encode([
-            'success' => true, 
-            'message' => "  Record saved! Cost: ₱$cost_fmt"
-        ]);
-
-    } catch (Exception $e) {
-        if (isset($conn) && $conn->inTransaction()) {
-            $conn->rollBack();
-        }
-        echo json_encode([
-            'success' => false, 
-            'message' => '  Error: ' . $e->getMessage()
-        ]);
-    }
-
-} else {
-    echo json_encode([
-        'success' => false, 
-        'message' => 'Invalid request method.'
-    ]);
+if ($_SERVER["REQUEST_METHOD"] !== "POST") {
+    echo json_encode(['success' => false, 'message' => 'Invalid request method.']);
+    exit;
 }
-?>
+
+$posting = null;
+try {
+    $animal_id  = (int)($_POST['animal_id'] ?? 0);
+    $item_id    = (int)($_POST['item_id'] ?? 0);   // inventory item (accounting)
+    $dosage     = trim((string)($_POST['dosage'] ?? ''));
+    $quantity   = farm_use_qty('vitamins', $_POST['quantity_used'] ?? 0);
+    $trans_date = str_replace('T', ' ', trim((string)($_POST['transaction_date'] ?? '')));
+    if ($trans_date === '') $trans_date = date('Y-m-d H:i:s');
+    if (strlen($trans_date) == 16) $trans_date .= ':00';
+    $remarks    = trim((string)($_POST['remarks'] ?? ''));
+
+    if (!$animal_id || !$item_id || $quantity <= 0) {
+        throw new Exception('Missing fields or invalid quantity.');
+    }
+    if (strtotime($trans_date) === false) {
+        throw new Exception('Invalid transaction date.');
+    }
+
+    $animalStmt = $conn->prepare("SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = ?");
+    $animalStmt->execute([$animal_id]);
+    $animal_tag = $animalStmt->fetchColumn();
+    if ($animal_tag === false) {
+        throw new Exception('Animal not found.');
+    }
+
+    $batch_id = uniqid('VIT-', true);
+    $conn->beginTransaction();
+
+    // 1. Take the supplement out of stock (books)
+    $posting = FarmBooks::useOnAnimals($conn, 'vitamins', [
+        $animal_id => ['animal_id' => $animal_id, 'item_id' => $item_id, 'qty' => $quantity],
+    ], $trans_date, "Vitamins: Tag $animal_tag", $batch_id);
+    $u = $posting['rows'][$animal_id];
+    $supply_name = $u['item_name'];
+    $transaction_cost = (float)$u['cost'];
+
+    // 2. The record
+    $conn->prepare("INSERT INTO vitamins_supplements_transactions
+        (ANIMAL_ID, ITEM_ID, DOSAGE, QUANTITY_USED, TOTAL_COST, TRANSACTION_DATE, REMARKS, CREATED_AT, BATCH_ID, ACCT_TXN_ID, LOCATION_ID)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?)")
+         ->execute([$animal_id, $item_id, $dosage, $quantity, $transaction_cost, $trans_date, $remarks, $batch_id, $posting['txn_id'], $u['location_id']]);
+
+    // 3. Operational cost and book value
+    $opDesc = "Vitamin: " . $supply_name . " (Qty: " . $quantity . ")";
+    if ($transaction_cost > 0) {
+        $conn->prepare("INSERT INTO operational_cost (animal_id, operation_cost, description, datetime_created) VALUES (?, ?, ?, ?)")
+             ->execute([$animal_id, $transaction_cost, $opDesc, $trans_date]);
+    }
+    FarmBooks::addBookEntries($conn, [[
+        'animal_id' => $animal_id, 'date' => $trans_date, 'type' => 'vitamins', 'amount' => $transaction_cost,
+        'txn_id' => $posting['txn_id'], 'source_table' => 'vitamins_supplements_transactions', 'source_id' => $batch_id, 'notes' => $opDesc,
+    ]]);
+
+    // 4. Audit log
+    $cost_fmt = number_format($transaction_cost, 2);
+    $logDetails = "Gave $quantity of $supply_name (Cost: ₱$cost_fmt, {$posting['txn_no']}) to Animal $animal_tag. Dosage: $dosage";
+    $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
+                    VALUES (?, ?, 'ADD_VITAMIN_TXN', 'VITAMINS_TRANSACTIONS', ?, ?)")
+         ->execute([$user_id, $username, $logDetails, $ip_address]);
+
+    $conn->commit();
+    echo json_encode(['success' => true, 'message' => "Record saved! Cost: ₱$cost_fmt"]);
+
+} catch (Throwable $e) {
+    if (isset($conn) && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
+    if ($posting) {
+        FarmBooks::undoQuietly([$posting['txn_id']], $e->getMessage());
+    }
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] addVitaminsSupplementsTransaction: ' . $e->getMessage());
+    }
+    echo json_encode(['success' => false, 'message' => 'Error: ' . ($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage())]);
+}

@@ -1,6 +1,9 @@
 <?php
 // globalxadminzportal/profile.php
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 if (!isset($_SESSION['user_id'])) { header('Location: login.php'); exit; }
 
 include '../config/SadminConnection.php';
@@ -11,6 +14,7 @@ $stmt->execute([$_SESSION['user_id']]);
 $admin = $stmt->fetch(PDO::FETCH_ASSOC);
 
 if (!$admin) { session_destroy(); header('Location: login.php'); exit; }
+$home = ((int)($_SESSION['is_global'] ?? 0) === 1) ? 'farm_page.php' : 'my_farms.php';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -135,8 +139,8 @@ if (!$admin) { session_destroy(); header('Location: login.php'); exit; }
 <body>
 
 <nav class="topnav">
-    <div class="topnav-brand">🌾 FarmPro Admin</div>
-    <a href="farm_page.php" class="topnav-back">
+    <div class="topnav-brand">FarmPro Admin</div>
+    <a href="<?= $home ?>" class="topnav-back">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
         Dashboard
     </a>

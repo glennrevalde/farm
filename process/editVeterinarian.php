@@ -1,10 +1,12 @@
 <?php
 // ../process/editVeterinarian.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['veterinary']);
 include '../security/checkRole.php';
 
 checkRole(3); // Admin
@@ -41,7 +43,7 @@ try {
     $conn->beginTransaction();
 
     // 1. Fetch Original Data & Lock Row
-    $sqlFetch = "SELECT FULL_NAME, CONTACT_INFO FROM VETERINARIANS WHERE VET_ID = :id FOR UPDATE";
+    $sqlFetch = "SELECT FULL_NAME, CONTACT_INFO FROM veterinarians WHERE VET_ID = :id FOR UPDATE";
     $fetch_stmt = $conn->prepare($sqlFetch);
     $fetch_stmt->execute([':id' => $vet_id]);
     
@@ -72,7 +74,7 @@ try {
 
     // 3. Perform Update
     // Note: Replaced CURRENT_TIMESTAMP with NOW() for consistency, though MySQL supports both.
-    $sqlUpdate = "UPDATE VETERINARIANS SET FULL_NAME = :name, CONTACT_INFO = :contact, UPDATED_AT = NOW() WHERE VET_ID = :id";
+    $sqlUpdate = "UPDATE veterinarians SET FULL_NAME = :name, CONTACT_INFO = :contact, UPDATED_AT = NOW() WHERE VET_ID = :id";
     $update_stmt = $conn->prepare($sqlUpdate);
     
     if (!$update_stmt->execute([':name' => $fullName, ':contact' => $contactInfo, ':id' => $vet_id])) {
@@ -81,7 +83,7 @@ try {
 
     // 4. Log Audit
     $logDetails = "Updated Veterinarian (ID: $vet_id). " . implode("; ", $changes);
-    $sqlLog = "INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    $sqlLog = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                VALUES (:user_id, :username, 'EDIT_VET', 'VETERINARIANS', :details, :ip)";
     
     $log_stmt = $conn->prepare($sqlLog);

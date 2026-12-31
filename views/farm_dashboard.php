@@ -6,7 +6,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('farm');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 ?>
 
@@ -304,12 +303,13 @@ include '../common/chat_support.php';
             </div>
         </a>
 
-        <a href="inventory_adjustment.php" class="category-card c-inventory">
+        <?php if (farm_books_allowed()): ?>
+        <a href="<?= htmlspecialchars(farm_books_url('inv.adjust')) ?>" class="category-card c-inventory">
             <div class="category-header">
                 <div class="category-icon emerald"><i class="fa-solid fa-scale-balanced"></i></div>
                 <div class="category-info">
                     <h3 class="category-title">Inventory Adjustment</h3>
-                    <p class="category-subtitle">Stock Correction</p>
+                    <p class="category-subtitle">Stock Correction in Accounting</p>
                 </div>
             </div>
             <div class="analytics-preview">
@@ -325,6 +325,7 @@ include '../common/chat_support.php';
                 <span>Adjust Stock</span> <i class="fa-solid fa-arrow-right"></i>
             </div>
         </a>
+        <?php endif; ?>
 
         <a href="animal_classification.php" class="category-card c-class">
             <div class="category-header">

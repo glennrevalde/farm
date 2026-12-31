@@ -1,0 +1,16 @@
+# GATZ SmartFarm — block files that must never be downloaded from the web root.
+<IfModule mod_authz_core.c>
+    <FilesMatch "(^\.|\.(env|sql|md|txt|lock|log|py|pkl|bak|ini)$|^composer\.json$)">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+    <FilesMatch "(^\.|\.(env|sql|md|txt|lock|log|py|pkl|bak|ini)$|^composer\.json$)">
+        Order allow,deny
+        Deny from all
+    </FilesMatch>
+</IfModule>
+<IfModule mod_alias.c>
+    RedirectMatch 404 /\.git(/|$)
+    RedirectMatch 404 /vendor/
+</IfModule>

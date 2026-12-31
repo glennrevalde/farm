@@ -1,37 +1,35 @@
 <?php
-// FarmSystem/config/Connection.php
+// config/Connection.php
+//
+// Farm-app database connection. Every page in views/ and process/
+// includes this file and gets $conn = PDO for the farm the user selected in the portal
+// (globalxadminzportal/my_farms.php).
+//
+// On each request the active farm is validated (see farm_session_verify()):
+//   - the portal login must still be valid,
+//   - the user must still be assigned to the farm and the farm must be active,
+//   - the farm account (tenant users row) must be active.
+// Requests that fail are sent back to the portal (HTML) or receive a JSON error (AJAX).
 
-if (session_status() === PHP_SESSION_NONE) session_start();
+require_once __DIR__ . '/FarmConnection.php';
 
-$host = '192.168.1.131';
-$db   = 'sadmin_farms';
-$user = 'pisadmin';
-$pass = 'adminpis';
-$charset = 'utf8mb4';
-
-// ── Dynamic DB selection ──────────────────────────────────────────────────────
-// When the owner selects a farm from the portal (my_farms.php), the chosen
-// farm's db_name is stored in $_SESSION['active_farm']['db_name'].
-// If no farm is selected yet, redirect back to the portal to choose one.
-// ─────────────────────────────────────────────────────────────────────────────
-if (!empty($_SESSION['active_farm']['db_name'])) {
-    $db = $_SESSION['active_farm']['db_name'];
-} else {
-    // No active farm in session — send user back to the portal to select one
-    header('Location: ../globalxadminzportal/my_farms.php');
-    exit;
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
 }
 
-$dsn = "mysql:host=$host;dbname=$db;charset=$charset";
-$options = [
-    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-    PDO::ATTR_EMULATE_PREPARES   => false,
-];
+// Included more than once in the same request (e.g. by a page and by a helper) → reuse.
+if (isset($GLOBALS['__farm_pdo']) && $GLOBALS['__farm_pdo'] instanceof PDO) {
+    $conn = $GLOBALS['__farm_pdo'];
+    return;
+}
+
+farm_session_verify();
 
 try {
-    $conn = new PDO($dsn, $user, $pass, $options);
-} catch (\PDOException $e) {
-    die("  Connection failed: " . $e->getMessage());
+    $conn = getFarmConnection((int)$_SESSION['active_farm']['farm_id']);
+} catch (Throwable $e) {
+    error_log('[FarmSystem] ' . $e->getMessage() . ($e->getPrevious() ? ' — ' . $e->getPrevious()->getMessage() : ''));
+    app_abort($e->getMessage() . ' Please choose another farm or try again later.', 503, app_base_path() . 'globalxadminzportal/my_farms.php');
 }
-?>
+
+$GLOBALS['__farm_pdo'] = $conn;

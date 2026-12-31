@@ -14,7 +14,6 @@ include '../security/checkAccess.php';
 checkAccess('sell_animals');
 $page = "transactions";
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 
 // =========================================================
@@ -82,69 +81,87 @@ if (isset($_GET['action'])) {
 // 2. PROCESS MORTALITY
 // =========================================================
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['confirm_mortality'])) {
+    // One animal died. In the books: its book value out of Livestock into Livestock Mortality Loss and, when something
+    // was recovered (carcass sold), a sales receipt to the buyer (FarmBooks::recordDeaths). The record itself is kept
+    // in animal_sales with transaction_type 0, as before.
+    require_once __DIR__ . '/../config/FarmBooks.php';
+    $post = null;
     try {
-        $conn->beginTransaction();
-
-        $animal_id = $_POST['animal_id'];
-        
-        // Combine Reason (Dropdown) + Details (Textarea)
-        $reason = $_POST['loss_reason'];
-        $details = trim($_POST['notes']);
+        $animal_id = (int)($_POST['animal_id'] ?? 0);
+        $reason = trim((string)($_POST['loss_reason'] ?? ''));
+        $details = trim((string)($_POST['notes'] ?? ''));
         $final_notes = $reason . ($details ? " - " . $details : "");
-        
-        // Costs
-        $net_worth = $_POST['cost_acquisition'] + $_POST['cost_feed'] + $_POST['cost_medication'] + 
-                     $_POST['cost_vaccination'] + $_POST['cost_checkup'] + $_POST['cost_vitamins'] + 
-                     $_POST['cost_overhead'];
-        
-        $recovered_cost = floatval($_POST['recovered_cost']);
-        $weight = floatval($_POST['weight_at_death']);
-        
-        // Profit (Loss)
-        $profit = $recovered_cost - $net_worth; 
-        
-        $current_user = $_SESSION['user_id'] ?? 0; 
-        $mortality_date = $_POST['mortality_date'];
-        
-        $customer_name = !empty($_POST['customer_name']) ? $_POST['customer_name'] : 'N/A';
+        $num = fn($k) => floatval($_POST[$k] ?? 0);
+        $net_worth = $num('cost_acquisition') + $num('cost_feed') + $num('cost_medication') + $num('cost_vaccination')
+                   + $num('cost_checkup') + $num('cost_vitamins') + $num('cost_overhead');
+        $recovered_cost = round(max(0, $num('recovered_cost')), 2);
+        $weight = $num('weight_at_death');
+        $profit = $recovered_cost - $net_worth;
+        $current_user = $_SESSION['user']['USER_ID'] ?? 0;
+        $mortality_date = trim((string)($_POST['mortality_date'] ?? ''));
+        if (!$animal_id || $mortality_date === '' || strtotime($mortality_date) === false) {
+            throw new Exception('Choose the animal and the date of death.');
+        }
+        $buyer = trim((string)($_POST['customer_name'] ?? ''));
+        $customer_name = $buyer !== '' ? $buyer : 'N/A';
+        $batch_id = uniqid('MORT-');
 
-        // Insert Record
-        $sql = "INSERT INTO animal_sales 
-            (animal_id, sale_date, customer_name, weight_at_sale, price_per_kg, final_sale_price, 
-             cost_acquisition, cost_feed_total, cost_medication_total, cost_vaccination_total, 
-             cost_checkup_total, cost_vitamins_total, cost_overhead, total_net_worth, gross_profit, notes, created_by, transaction_type) 
-            VALUES 
-            (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)";
-        
-        $stmt = $conn->prepare($sql);
-        $stmt->execute([
-            $animal_id, $mortality_date, $customer_name, $weight, $recovered_cost,
-            $_POST['cost_acquisition'], $_POST['cost_feed'], $_POST['cost_medication'],
-            $_POST['cost_vaccination'], $_POST['cost_checkup'], $_POST['cost_vitamins'],
-            $_POST['cost_overhead'], $net_worth, $profit, $final_notes, 
-            $current_user
+        $conn->beginTransaction();
+        $lock = $conn->prepare("SELECT TAG_NO FROM animal_records WHERE ANIMAL_ID = ? AND IS_ACTIVE = 1 FOR UPDATE");
+        $lock->execute([$animal_id]);
+        $tag = $lock->fetchColumn();
+        if ($tag === false) {
+            throw new Exception('The animal is no longer active. Refresh the page and try again.');
+        }
+
+        $customer_id = $buyer !== '' ? FarmBooks::nameId('buyer', $buyer) : null;
+        $post = FarmBooks::recordDeaths($conn, [$animal_id => ['tag' => $tag, 'recovered' => $recovered_cost]], [
+            'customer_id' => $customer_id, 'date' => $mortality_date, 'ref' => $batch_id,
+            'memo' => "Mortality of Tag $tag" . ($buyer !== '' ? "; carcass to $buyer" : ''),
         ]);
+        // entries of a single death point to animal_sales (the table the record is kept in)
+        foreach ($post['entries'] as &$en) {
+            $en['source_table'] = 'animal_sales';
+        }
+        unset($en);
 
-        // Archive Animal
-        $updateStmt = $conn->prepare("UPDATE animal_records SET CURRENT_STATUS = 'Deceased', IS_ACTIVE = 0, CURRENT_ACTUAL_WEIGHT = ? WHERE ANIMAL_ID = ?");
-        $updateStmt->execute([$weight, $animal_id]);
+        $stmt = $conn->prepare("INSERT INTO animal_sales
+            (animal_id, sale_date, customer_name, weight_at_sale, price_per_kg, final_sale_price,
+             cost_acquisition, cost_feed_total, cost_medication_total, cost_vaccination_total,
+             cost_checkup_total, cost_vitamins_total, cost_overhead, total_net_worth, gross_profit, notes, created_by, transaction_type,
+             batch_id, customer_id, acct_txn_id, cost_txn_id, book_value)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)");
+        $stmt->execute([$animal_id, $mortality_date, $customer_name, $weight, $recovered_cost,
+            $num('cost_acquisition'), $num('cost_feed'), $num('cost_medication'), $num('cost_vaccination'), $num('cost_checkup'),
+            $num('cost_vitamins'), $num('cost_overhead'), $net_worth, $profit, $final_notes, $current_user,
+            $batch_id, $customer_id, $post['recovery_txn_id'], $post['loss_txn_id'], $post['book_values'][$animal_id] ?? 0]);
+
+        $conn->prepare("UPDATE animal_records SET CURRENT_STATUS = 'Deceased', IS_ACTIVE = 0, CURRENT_ACTUAL_WEIGHT = ?, DATE_OF_DEATH = ? WHERE ANIMAL_ID = ?")
+             ->execute([$weight, date('Y-m-d', strtotime($mortality_date)), $animal_id]);
+        FarmBooks::addBookEntries($conn, $post['entries']);
+        $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, 'MORTALITY', 'ANIMAL_SALES', ?, ?)")
+             ->execute([$current_user, $_SESSION['user']['FULL_NAME'] ?? 'System',
+                        "Mortality of Tag $tag ($final_notes). Recovered: " . number_format($recovered_cost, 2)
+                        . ($post['loss_txn_no'] ? ". Books: " . trim($post['loss_txn_no'] . ', ' . $post['recovery_txn_no'], ', ') : ''),
+                        $_SERVER['REMOTE_ADDR'] ?? 'Unknown']);
 
         $conn->commit();
-        
-        // Message
+
         if ($profit >= 0) {
-            $_SESSION['flash_message'] = "<div class='alert alert-success'>  Mortality Recorded. Net Recovery: +₱" . number_format($profit, 2) . "</div>";
+            $_SESSION['flash_message'] = "<div class='alert alert-success'>Mortality Recorded. Net Recovery: +₱" . number_format($profit, 2) . "</div>";
         } else {
-            $_SESSION['flash_message'] = "<div class='alert alert-danger'>💀 Mortality Recorded. Net Loss: -₱" . number_format(abs($profit), 2) . "</div>";
+            $_SESSION['flash_message'] = "<div class='alert alert-danger'>Mortality recorded. Net Loss: -₱" . number_format(abs($profit), 2) . "</div>";
         }
-        
-        header("Location: " . $_SERVER['PHP_SELF']); 
+        header("Location: " . $_SERVER['PHP_SELF']);
         exit();
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         if ($conn->inTransaction()) $conn->rollBack();
-        $_SESSION['flash_message'] = "<div class='alert alert-warning'>Error: " . $e->getMessage() . "</div>";
-        header("Location: " . $_SERVER['PHP_SELF']); 
+        if ($post) {
+            FarmBooks::undoQuietly([$post['recovery_txn_id'], $post['loss_txn_id']], $e->getMessage());
+        }
+        $_SESSION['flash_message'] = "<div class='alert alert-warning'>Error: " . htmlspecialchars($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage()) . "</div>";
+        header("Location: " . $_SERVER['PHP_SELF']);
         exit();
     }
 }
@@ -157,7 +174,8 @@ if (isset($_SESSION['flash_message'])) {
 }
 
 // Fetch Buyers
-$buyers = $conn->query("SELECT FULL_NAME FROM buyers WHERE IS_ACTIVE = 1 ORDER BY FULL_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+require_once __DIR__ . '/../config/FarmBooks.php';
+$buyers = farm_buyers($conn);   // customers of the books
 
 // Fetch recent mortality records
 $recentStmt = $conn->query("SELECT s.*, a.TAG_NO FROM animal_sales s JOIN animal_records a ON s.animal_id = a.ANIMAL_ID WHERE s.transaction_type = 0 ORDER BY s.sale_date DESC LIMIT 5");
@@ -260,7 +278,7 @@ $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fet
     </a>
 
     <header class="page-header">
-        <h1 class="page-title">💀 Animal Mortality Processing</h1>
+        <h1 class="page-title">Animal Mortality Processing</h1>
         <p style="color: #64748b;">Record Deaths & Recovered Costs</p>
     </header>
 
@@ -269,7 +287,7 @@ $locations = $conn->query("SELECT * FROM locations ORDER BY LOCATION_NAME")->fet
     <div class="main-grid">
         
         <div class="glass-card">
-            <h3 style="color: #ef4444; margin-bottom: 1.5rem; display: flex; align-items: center; gap: 8px;">🔍 Find Animal</h3>
+            <h3 style="color: #ef4444; margin-bottom: 1.5rem; display: flex; align-items: center; gap: 8px;">Find Animal</h3>
             <div class="form-group"><label>1. Location</label><select id="location_id" class="form-select" onchange="loadBuildings()"><option value="">-- Select Location --</option><?php foreach ($locations as $loc): ?><option value="<?= $loc['LOCATION_ID'] ?>"><?= htmlspecialchars($loc['LOCATION_NAME']) ?></option><?php endforeach; ?></select></div>
             <div class="form-group"><label>2. Building</label><select id="building_id" class="form-select" onchange="loadPens()" disabled><option value="">-- Select Building --</option></select></div>
             <div class="form-group"><label>3. Pen</label><select id="pen_id" class="form-select" onchange="loadAnimals()" disabled><option value="">-- Select Pen --</option></select></div>

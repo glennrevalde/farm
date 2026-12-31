@@ -8,50 +8,29 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('housing_facilities_analytics');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
-    // --- 1. KPI: ASSET METRICS ---
-    $kpi_sql = "SELECT 
-                    COUNT(*) as total_items,
-                    COALESCE(SUM(TOTAL_COST), 0) as total_asset_value,
-                    COALESCE(SUM(QUANTITY), 0) as total_units
-                FROM items 
-                WHERE ITEM_TYPE_ID = 3 AND STATUS = 1";
-    $kpi = $conn->query($kpi_sql)->fetch(PDO::FETCH_ASSOC);
+    // Purchases of the category: bills, item receipts and checks in the books (Accounting), and the farm's
+    // purchase records from before it had its books
+    $pa = farm_purchase_analytics($conn, 'Housing & Facilities');
 
-    $avg_cost = ($kpi['total_units'] > 0) 
-        ? ($kpi['total_asset_value'] / $kpi['total_units']) 
+    // --- 1. KPI ---
+    $kpi = ['total_items' => $pa['count'], 'total_asset_value' => $pa['value'], 'total_units' => $pa['units']];
+    $avg_cost = ($kpi['total_units'] > 0)
+        ? ($kpi['total_asset_value'] / $kpi['total_units'])
         : 0;
 
-    // --- 2. CHART: COST DISTRIBUTION ---
-    $dist_sql = "SELECT ITEM_NAME, TOTAL_COST 
-                 FROM items 
-                 WHERE ITEM_TYPE_ID = 3 AND STATUS = 1
-                 ORDER BY TOTAL_COST DESC 
-                 LIMIT 5";
-    $dist_data = $conn->query($dist_sql)->fetchAll(PDO::FETCH_ASSOC);
+    // --- 2. CHART: COST DISTRIBUTION (top 5 items) ---
+    $dist_data = $pa['dist'];
 
-    // --- 3. CHART: RECENT ACQUISITIONS ---
-    $trend_sql = "SELECT 
-                    DATE_FORMAT(CREATED_AT, '%Y-%m') as month_year,
-                    SUM(TOTAL_COST) as cost
-                  FROM items
-                  WHERE ITEM_TYPE_ID = 3 AND STATUS = 1
-                  AND CREATED_AT >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
-                  GROUP BY month_year
-                  ORDER BY month_year ASC";
-    $trend_data = $conn->query($trend_sql)->fetchAll(PDO::FETCH_ASSOC);
+    // --- 3. CHART: SPENDING TREND (last 12 months) ---
+    $trend_data = $pa['trend'];
 
-    // --- 4. CHART: ASSET QUANTITY BREAKDOWN ---
-    $qty_sql = "SELECT ITEM_NAME, QUANTITY 
-                FROM items 
-                WHERE ITEM_TYPE_ID = 3 AND STATUS = 1
-                ORDER BY QUANTITY DESC 
-                LIMIT 5";
-    $qty_data = $conn->query($qty_sql)->fetchAll(PDO::FETCH_ASSOC);
+    // --- 4. CHART: QUANTITY PURCHASED (top 5 items) ---
+    $qty_data = $pa['qty'];
 
 } catch (Exception $e) {
     error_log("Housing Analytics Error: " . $e->getMessage());

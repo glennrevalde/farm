@@ -4,8 +4,10 @@ error_reporting(0);
 ini_set('display_errors', 0);
 header('Content-Type: application/json');
 
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['farm']);
 include '../security/checkRole.php';
 
 $acting_user_id  = !empty($_SESSION['user']['USER_ID']) ? (int)$_SESSION['user']['USER_ID'] : null;
@@ -63,7 +65,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // 4. Save to Audit Log if anything actually changed
         if ($updates > 0) {
             $logDetails = "Batch Tag Update ($updates animals). Changes: " . implode(" | ", $audit_log_entries);
-            $log_stmt = $conn->prepare("INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+            $log_stmt = $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                                         VALUES (?, ?, 'BATCH_EDIT_TAGS', 'ANIMAL_RECORDS', ?, ?)");
             $log_stmt->execute([$acting_user_id, $acting_username, $logDetails, $ip_address]);
         }

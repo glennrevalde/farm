@@ -1,10 +1,13 @@
 <?php
 // process/addImportedAnimalRecord.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['animal_record']);
 header('Content-Type: application/json');
 
 // --- 1. SESSION & CONTEXT ---
@@ -79,7 +82,7 @@ if (!$header) {
 
 // Clean headers (remove BOM, invisible chars, and trim)
 $header = array_map(function($val) {
-    return trim(preg_replace('/[\x00-\x1F\x7F\xA0]/u', '', $val));
+    return trim(preg_replace('/[\x{FEFF}\x00-\x1F\x7F\xA0]/u', '', $val));
 }, $header);
 
 // The strictly requested columns (case-insensitive checking later)
@@ -292,6 +295,8 @@ if (count($validRows) === 0) {
     exit;
 }
 
+$valued = [];
+$opening = null;
 try {
     $conn->beginTransaction();
 
@@ -329,6 +334,16 @@ try {
             $r['TOTAL_MISC_AMT'], 
             $r['CREATED_AT']
         ]);
+        // animals still on the farm that come with a value are brought onto the books at that value
+        if ((float)$r['ACQUISITION_COST'] > 0 && (int)$r['IS_ACTIVE'] === 1 && !in_array($r['CURRENT_STATUS'], ['Sold', 'Deceased', 'Dead'], true)) {
+            $valued[(int)$conn->lastInsertId()] = ['tag' => $r['TAG_NO'], 'value' => (float)$r['ACQUISITION_COST']];
+        }
+    }
+
+    // Dr Livestock, Cr Opening Balance Equity for the imported animals' values, and their book values
+    if ($valued) {
+        $opening = FarmBooks::openingValues($valued, date('Y-m-d'), 'Animals imported from a CSV file', 'CSV' . date('YmdHis'));
+        FarmBooks::addBookEntries($conn, $opening['entries']);
     }
 
     // --- Audit Log ---
@@ -339,17 +354,23 @@ try {
     $log_stmt->execute([
         $user_id, 
         $username, 
-        "Bulk imported $count animal records via CSV file upload.", 
+        "Bulk imported $count animal records via CSV file upload." . (!empty($opening['txn_no']) ? " Values brought onto the books: {$opening['txn_no']}." : ''), 
         $ip_address
     ]);
 
     $conn->commit();
     echo json_encode(['success' => true, 'message' => "Successfully imported $count animal records!"]);
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     if ($conn->inTransaction()) {
         $conn->rollBack();
     }
-    echo json_encode(['success' => false, 'message' => 'Database Insertion Failed: ' . $e->getMessage()]);
+    if (!empty($opening['txn_id'])) {
+        FarmBooks::undoQuietly([$opening['txn_id']], $e->getMessage());
+    }
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] addImportedAnimalRecord: ' . $e->getMessage());
+    }
+    echo json_encode(['success' => false, 'message' => 'Database Insertion Failed: ' . ($e instanceof PDOException ? 'A database error occurred.' : $e->getMessage())]);
 }
 ?>

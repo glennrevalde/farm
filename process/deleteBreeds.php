@@ -1,9 +1,11 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['breed']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -35,7 +37,7 @@ try {
     $conn->beginTransaction();
 
     // 1. FETCH NAME FOR LOGGING AND ERROR MESSAGES
-    $name_sql = "SELECT BREED_NAME FROM BREEDS WHERE BREED_ID = :bid";
+    $name_sql = "SELECT BREED_NAME FROM breeds WHERE BREED_ID = :bid";
     $name_stmt = $conn->prepare($name_sql);
     $name_stmt->execute([':bid' => $breed_id]);
     
@@ -43,7 +45,7 @@ try {
     $breed_name = $breed_row['BREED_NAME'] ?? 'ID ' . $breed_id;
 
     // 2. HARD DELETE BREED
-    $sqlDelete = "DELETE FROM BREEDS WHERE BREED_ID = :breed_id";
+    $sqlDelete = "DELETE FROM breeds WHERE BREED_ID = :breed_id";
     $stmt = $conn->prepare($sqlDelete);
     $stmt->execute([':breed_id' => $breed_id]);
 
@@ -56,7 +58,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Permanently Deleted Breed: $breed_name (ID: $breed_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    $log_sql = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES (:user_id, :username, 'HARD_DELETE_BREED', 'BREEDS', :details, :ip)";
     
     $log_stmt = $conn->prepare($log_sql);
@@ -89,7 +91,7 @@ try {
     // Check for MySQL Integrity Constraint Violation (Code 1451)
     // This is equivalent to Oracle's ORA-02292 (Child record found)
     if ($e->errorInfo[1] == 1451) {
-        $errorMsg = "Deletion Failed: Breed '$breed_name' cannot be deleted because it is linked to one or more **Animal Records**. Please move or delete all associated Animals first.";
+        $errorMsg = "Deletion Failed: Breed '$breed_name' cannot be deleted because it is linked to one or more Animal Records. Please move or delete all associated Animals first.";
     }
 
     header("Location: $redirect_page?status=error&msg=" . urlencode($errorMsg));

@@ -1,7 +1,9 @@
 <?php
 // process/deleteMiscFee.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_misc_fees']);
 header('Content-Type: application/json');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -17,7 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $conn->beginTransaction();
 
         // 1. Get the amount of the fee we are deleting
-        $stmt = $conn->prepare("SELECT AMOUNT FROM animal_misc_fees WHERE FEE_ID = ? AND ANIMAL_ID = ?");
+        $stmt = $conn->prepare("SELECT AMOUNT FROM animal_misc_fees WHERE FEE_ID = ? AND ANIMAL_ID = ? FOR UPDATE");
         $stmt->execute([$fee_id, $animal_id]);
         $fee = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -39,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         echo json_encode(['success' => true, 'message' => 'Fee deleted successfully.']);
 
     } catch(Exception $e) {
-        $conn->rollBack();
+        if ($conn->inTransaction()) $conn->rollBack();
         echo json_encode(['success' => false, 'message' => 'Database Error: ' . $e->getMessage()]);
     }
 } else {

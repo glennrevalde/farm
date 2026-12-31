@@ -1,11 +1,13 @@
 <?php
 // ../process/reactivateUser.php
-session_start(); // 1. Start Session
+if (session_status() === PHP_SESSION_NONE) session_start(); // 1. Start Session
 error_reporting(0);
 ini_set('display_errors', 0); 
 header('Content-Type: application/json');
 
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['manage_accounts']);
 
 // Get Current User Info (The user performing the action)
 $acting_user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -32,7 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $conn->beginTransaction();
 
         // 1. Fetch the user's name for the Audit Log
-        $fetch_sql = "SELECT FULL_NAME, EMAIL FROM USERS WHERE USER_ID = :id";
+        $fetch_sql = "SELECT FULL_NAME, EMAIL FROM users WHERE USER_ID = :id";
         $fetch_stmt = $conn->prepare($fetch_sql);
         $fetch_stmt->execute([':id' => $id]);
         
@@ -47,7 +49,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // 2. Set IS_ACTIVE back to 1 and update DATE_UPDATED
         // Note: Replaced SYSDATE with NOW()
-        $sql = "UPDATE USERS SET IS_ACTIVE = 1, DATE_UPDATED = NOW() WHERE USER_ID = :id";
+        $sql = "UPDATE users SET IS_ACTIVE = 1, DATE_UPDATED = NOW() WHERE USER_ID = :id";
         $update_stmt = $conn->prepare($sql);
         
         if (!$update_stmt->execute([':id' => $id])) {
@@ -57,7 +59,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // 3. INSERT AUDIT LOG
         $logDetails = "Reactivated User (ID: $id) $user_name_to_reactivate.";
         
-        $log_sql = "INSERT INTO AUDIT_LOGS 
+        $log_sql = "INSERT INTO audit_logs 
                     (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                     VALUES 
                     (:user_id, :username, 'REACTIVATE_USER', 'USERS', :details, :ip)";
@@ -78,14 +80,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $conn->commit();
 
 
-        // GLOBAL DEACTIVATION ===================================================================================================================
-
-        require_once '../config/SadminConnection.php';
-
-        $stmt = $conn->prepare("UPDATE users SET status = ? WHERE email = ?");
-        $stmt->execute([1, $email_to_reactivate]);
-            
-        // END GLOBAL DEACTIVATION ===================================================================================================================
+        // Portal account: a still-pending account is approved together with the farm account.
+        // A portal account disabled by a platform super admin (status -1) stays disabled.
+        try {
+            central_db()->prepare("UPDATE users SET status = 1 WHERE email = ? AND status = 0")->execute([$email_to_reactivate]);
+        } catch (Throwable $ce) {
+            error_log('[FarmSystem] reactivateUser central sync: ' . $ce->getMessage());
+        }
         
         echo json_encode(['success' => true, 'message' => "  User $user_name_to_reactivate reactivated successfully."]);
 

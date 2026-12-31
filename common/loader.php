@@ -2,7 +2,7 @@
     <div class="fp-loader-content">
         <div class="fp-spinner-ring"></div>
         <div class="fp-brand-icon">
-            <img src="../common/tab-icon1.ico" alt="Logo" style="width: 40px; height: 40px; object-fit: contain;">
+            <img src="<?= htmlspecialchars(function_exists('app_base_path') ? app_base_path() : '../') ?>common/tab-icon1.ico" alt="Logo" style="width: 40px; height: 40px; object-fit: contain;">
         </div>
     </div>
     <div class="fp-loader-text">Loading...</div>

@@ -10,7 +10,6 @@ checkAccess('veterinary');
 include '../common/navbar.php';
 include '../config/Queries.php';
 include '../functions/getInitialsFunction.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
 {
@@ -19,7 +18,7 @@ if($_SESSION['user']['USER_TYPE'] < 3)
 }
 
 // Retrieve directly from VETERINARIANS table
-$sql = "SELECT VET_ID, FULL_NAME, CONTACT_INFO FROM VETERINARIANS ORDER BY VET_ID DESC";
+$sql = "SELECT VET_ID, FULL_NAME, CONTACT_INFO FROM veterinarians ORDER BY VET_ID DESC";
 $vet_data = retrieveData($conn, $sql);
 ?>
 

@@ -3,7 +3,7 @@
 
 // 1. Ensure Session is started
 if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+    if (session_status() === PHP_SESSION_NONE) session_start();
 }
 
 try {
@@ -53,9 +53,11 @@ try {
                 AND DATEDIFF(NOW(), ar.BIRTH_DATE) >= ? 
                 
                 -- CRITICAL FIX: Only auto-wean sows that are currently marked as 'BIRTHING'
+                -- and whose sow card (current litter) has been recorded; otherwise an older
+                -- litter would trigger weaning before the new piglets exist
                 AND m.ANIMAL_ID IN (
                     SELECT ANIMAL_ID FROM sow_status_history 
-                    WHERE STATUS_NAME = 'BIRTHING' AND IS_ACTIVE = 1
+                    WHERE STATUS_NAME = 'BIRTHING' AND IS_ACTIVE = 1 AND SOW_CARD_CREATED = 1
                 )
                 
                 -- Ensure she doesn't have a NEW litter currently nursing
@@ -74,7 +76,7 @@ try {
             $sows_to_update = $stmt->fetchAll(PDO::FETCH_COLUMN);
 
             if (!empty($sows_to_update)) {
-                $created_by = $_SESSION['user_id'] ?? 1; 
+                $created_by = $_SESSION['user']['USER_ID'] ?? 1;
 
                 $deactivate_stmt = $conn->prepare("UPDATE sow_status_history SET IS_ACTIVE = 0, STATUS_END_DATE = NOW() WHERE ANIMAL_ID = ? AND IS_ACTIVE = 1");
                 $insert_stmt = $conn->prepare("INSERT INTO sow_status_history (ANIMAL_ID, STATUS_NAME, STATUS_START_DATE, IS_ACTIVE, CREATED_BY, CREATED_AT) VALUES (?, 'DRY', NOW(), 1, ?, NOW())");

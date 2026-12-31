@@ -6,7 +6,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('animal_class');
 include '../common/navbar.php'; 
-include '../common/chat_support.php';
 
 try {
     $sql = "SELECT * FROM animal_classifications ORDER BY MIN_DAYS ASC";
@@ -365,8 +364,12 @@ try {
         }
 
         let hasConflict = false;
+        // Same rule as the server: male-only and female-only stages may share a day range
+        const currentCls = existingClasses.find(c => parseInt(c.CLASS_ID) === currentId);
+        const currentSex = currentCls && currentCls.REQUIRED_SEX ? currentCls.REQUIRED_SEX : null;
         for (const cls of existingClasses) {
             if (parseInt(cls.CLASS_ID) === currentId) continue;
+            if (currentSex && cls.REQUIRED_SEX && cls.REQUIRED_SEX !== currentSex) continue;
             const existingMin = parseInt(cls.MIN_DAYS);
             const existingMax = parseInt(cls.MAX_DAYS);
 

@@ -1,9 +1,11 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['pen']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -43,7 +45,7 @@ try {
 
     // 1. FETCH PEN NAME FOR LOGGING AND ERROR MESSAGES
     // We execute this first to ensure the ID exists and to get the name for the audit log
-    $name_sql = "SELECT PEN_NAME FROM PENS WHERE PEN_ID = :pid";
+    $name_sql = "SELECT PEN_NAME FROM pens WHERE PEN_ID = :pid";
     $name_stmt = $conn->prepare($name_sql);
     $name_stmt->execute([':pid' => $pen_id]);
     
@@ -51,7 +53,7 @@ try {
     $pen_name = $pen_row['PEN_NAME'] ?? 'ID ' . $pen_id;
 
     // 2. HARD DELETE PEN (Permanent removal)
-    $sqlDelete = "DELETE FROM PENS WHERE PEN_ID = :pen_id";
+    $sqlDelete = "DELETE FROM pens WHERE PEN_ID = :pen_id";
     $stmt = $conn->prepare($sqlDelete);
     $stmt->execute([':pen_id' => $pen_id]);
 
@@ -65,7 +67,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Permanently Deleted Pen: $pen_name (ID: $pen_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'HARD_DELETE_PEN', 'PENS', :details, :ip)";
@@ -101,7 +103,7 @@ try {
     // Check for MySQL Integrity Constraint Violation (Code 1451)
     // This corresponds to Oracle's ORA-02292 (Child record found)
     if ($e->errorInfo[1] == 1451) {
-        $errorMsg = "Deletion Failed: Pen '$pen_name' (ID: $pen_id) cannot be deleted because it is still linked to one or more Animals. Please move or delete all Animals currently housed in this pen first.";
+        $errorMsg = "Deletion Failed: Pen '$pen_name' (ID: $pen_id) cannot be deleted because it is still linked to animal records or transaction history. Please move or delete all Animals currently housed in this pen first.";
     }
 
     // Redirect Error

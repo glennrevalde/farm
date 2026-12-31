@@ -1,7 +1,9 @@
 <?php
 // process/editBirthingRecord.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['sow_cards']);
 header('Content-Type: application/json');
 
 if($_SERVER['REQUEST_METHOD'] !== 'POST') { echo json_encode(['success'=>false]); exit; }
@@ -25,7 +27,8 @@ try {
     // 1. Fetch Info for Audit Log & Generation Logic (Get Sow Tag, Parity, Old Active Count, Location Data)
     $stmtInfo = $conn->prepare("
         SELECT b.ANIMAL_ID, a.TAG_NO, b.PARITY, b.ACTIVE_COUNT as OLD_ACTIVE_COUNT,
-               a.LOCATION_ID, a.BUILDING_ID, a.PEN_ID
+               a.LOCATION_ID, a.BUILDING_ID, a.PEN_ID,
+               a.BREED_ID, a.ANIMAL_TYPE_ID
         FROM sow_birthing_records b 
         JOIN animal_records a ON b.ANIMAL_ID = a.ANIMAL_ID 
         WHERE b.RECORD_ID = ?
@@ -37,9 +40,23 @@ try {
         throw new Exception("Birthing record not found.");
     }
 
-    $tag = $info['TAG_NO'] ?? 'Unknown';
-    $parity = $info['PARITY'] ?? '?';
+    $tag        = $info['TAG_NO']        ?? 'Unknown';
+    $parity     = $info['PARITY']        ?? '?';
     $old_active = (int)$info['OLD_ACTIVE_COUNT'];
+
+    // Fetch Father (latest non-cancelled service for this sow on or before the farrowing date,
+    // so editing an older litter does not pick the boar of a later cycle)
+    $stmtFather = $conn->prepare("
+        SELECT BOAR_ID 
+        FROM sow_service_history 
+        WHERE ANIMAL_ID = ? 
+          AND (IS_CANCELLED = 0 OR IS_CANCELLED IS NULL)
+          AND SERVICE_START_DATE <= ?
+        ORDER BY SERVICE_START_DATE DESC, SERVICE_ID DESC
+        LIMIT 1
+    ");
+    $stmtFather->execute([$info['ANIMAL_ID'], $date]);
+    $father_id = $stmtFather->fetchColumn() ?: null;
 
     // Calculate the difference to see if we need to add more piglets
     $diff = $active - $old_active;
@@ -76,12 +93,12 @@ try {
             }
         }
         
-        // Prepare insert statement for the new piglets
-        // Note: ANIMAL_TYPE_ID 1 is typically Hog, CLASS_ID 1 is typically Piglet
+        // Prepare insert statement for the new piglets, inheriting mother's attributes
         $insertStmt = $conn->prepare("
             INSERT INTO animal_records 
-            (TAG_NO, ANIMAL_TYPE_ID, BIRTH_DATE, SEX, ACQUISITION_COST, CURRENT_STATUS, LOCATION_ID, BUILDING_ID, PEN_ID, IS_ACTIVE, MOTHER_ID, CLASS_ID) 
-            VALUES (?, 1, ?, 'U', 0.00, 'Active', ?, ?, ?, 1, ?, 1)
+            (TAG_NO, ANIMAL_TYPE_ID, BREED_ID, BIRTH_DATE, SEX, ACQUISITION_COST, 
+             CURRENT_STATUS, LOCATION_ID, BUILDING_ID, PEN_ID, IS_ACTIVE, MOTHER_ID, FATHER_ID) 
+            VALUES (?, ?, ?, ?, 'U', 0.00, 'Active', ?, ?, ?, 1, ?, ?)
         ");
 
         for ($i = 1; $i <= $diff; $i++) {
@@ -91,11 +108,14 @@ try {
             
             $insertStmt->execute([
                 $new_tag,
-                $date, // Set BIRTH_DATE to DATE_FARROWED
+                $info['ANIMAL_TYPE_ID'],   // inherited from mother (was hardcoded 1)
+                $info['BREED_ID'],         // inherited from mother (was missing)
+                $date,
                 $info['LOCATION_ID'],
                 $info['BUILDING_ID'],
                 $info['PEN_ID'],
-                $info['ANIMAL_ID']
+                $info['ANIMAL_ID'],
+                $father_id                 // was missing entirely
             ]);
         }
     }

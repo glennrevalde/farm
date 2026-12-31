@@ -1,7 +1,9 @@
 <?php
-// process/addMiscFeeBulk.php
-session_start();
+// process/addMiscFee.php — applies one fee to several animals (called by views/animal_misc_fees.php)
+if (session_status() === PHP_SESSION_NONE) session_start();
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_misc_fees']);
 header('Content-Type: application/json');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -37,7 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         echo json_encode(['success' => true, 'message' => "Successfully applied ₱" . number_format($amount, 2) . " to $count animal(s)."]);
 
     } catch(PDOException $e) {
-        $conn->rollBack();
+        if ($conn->inTransaction()) $conn->rollBack();
         echo json_encode(['success' => false, 'message' => 'Database Error: ' . $e->getMessage()]);
     }
 } else {

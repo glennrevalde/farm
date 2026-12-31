@@ -10,7 +10,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('animal_operations');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php'; // ADDED LOCATION FUNCTION
 
 // =========================================================
@@ -30,27 +29,27 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings' && isset($_GET['loc_id'])) {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['loc_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['loc_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_pens' && isset($_GET['bldg_id'])) {
-            $stmt = $conn->prepare("SELECT PEN_ID, PEN_NAME FROM pens WHERE BUILDING_ID = ? ORDER BY PEN_NAME");
-            $stmt->execute([$_GET['bldg_id']]);
+            $stmt = $conn->prepare("SELECT p.PEN_ID, p.PEN_NAME FROM pens p JOIN buildings b ON p.BUILDING_ID = b.BUILDING_ID WHERE p.BUILDING_ID = ? AND (? = 1000 OR b.LOCATION_ID = ?) ORDER BY p.PEN_NAME");
+            $stmt->execute([(int)$_GET['bldg_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'get_animals' && isset($_GET['pen_id'])) {
-            $sql = "SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? $statusClause ORDER BY TAG_NO";
+            $sql = "SELECT ANIMAL_ID, TAG_NO FROM animal_records WHERE PEN_ID = ? $statusClause AND (? = 1000 OR LOCATION_ID = ?) ORDER BY TAG_NO";
             $stmt = $conn->prepare($sql);
-            $stmt->execute([$_GET['pen_id']]);
+            $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         if ($action === 'search_tag' && isset($_GET['query'])) {
             $q = "%" . $_GET['query'] . "%";
             // Restricted Search: Only search animals within the user's location unless user is 1000
-            $locRestriction = ($USER_LOCATION_ != 1000) ? " AND LOCATION_ID = $USER_LOCATION_ " : "";
+            $locRestriction = " AND (? = 1000 OR LOCATION_ID = ?) ";
             $sql = "SELECT ANIMAL_ID, TAG_NO, CURRENT_STATUS FROM animal_records WHERE TAG_NO LIKE ? $statusClause $locRestriction LIMIT 5";
             $stmt = $conn->prepare($sql);
-            $stmt->execute([$q]);
+            $stmt->execute([$q, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         
@@ -59,8 +58,8 @@ if (isset($_GET['action'])) {
             $tid = $_GET['transfer_id'];
             
             // Get transfer details including individual parent costs
-            $stmt = $conn->prepare("SELECT SOW_ID, BOAR_ID, TRANSFER_DATE, COST_PER_HEAD, SOW_COST, BOAR_COST, PIGLET_COUNT FROM cost_transfers WHERE TRANSFER_ID = ?");
-            $stmt->execute([$tid]);
+            $stmt = $conn->prepare("SELECT ct.SOW_ID, ct.BOAR_ID, ct.TRANSFER_DATE, ct.COST_PER_HEAD, ct.SOW_COST, ct.BOAR_COST, ct.PIGLET_COUNT FROM cost_transfers ct WHERE ct.TRANSFER_ID = ? AND (? = 1000 OR EXISTS (SELECT 1 FROM animal_records a WHERE a.ANIMAL_ID IN (ct.SOW_ID, ct.BOAR_ID) AND a.LOCATION_ID = ?))");
+            $stmt->execute([(int)$tid, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             $transfer = $stmt->fetch(PDO::FETCH_ASSOC);
             
             if($transfer) {
@@ -149,41 +148,41 @@ if ($animal_id) {
         LEFT JOIN locations l ON a.LOCATION_ID = l.LOCATION_ID
         LEFT JOIN buildings bu ON a.BUILDING_ID = bu.BUILDING_ID
         LEFT JOIN pens p ON a.PEN_ID = p.PEN_ID
-        WHERE a.ANIMAL_ID = ?
+        WHERE a.ANIMAL_ID = ? AND (? = 1000 OR a.LOCATION_ID = ?)
     ");
-    $stmt->execute([$animal_id]);
+    $stmt->execute([(int)$animal_id, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
     $animal_info = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if ($animal_info) {
         // B. Fetch All Transactions (Included Cost Transfers & REF_ID for Modals)
         $sql = "SELECT * FROM (
-            SELECT ft.TRANSACTION_DATE as LOG_DATE, 'Feeding' as LOG_TYPE, f.FEED_NAME as ITEM_NAME, 
+            SELECT ft.TRANSACTION_DATE as LOG_DATE, 'Feeding' as LOG_TYPE, COALESCE(f.name, 'Item no longer listed') as ITEM_NAME, 
                    ft.TRANSACTION_COST as COST, ft.REMARKS, ft.QUANTITY_KG as QTY, 'kg' as UNIT, 0 as REF_ID
-            FROM FEED_TRANSACTIONS ft
-            JOIN FEEDS f ON ft.FEED_ID = f.FEED_ID
+            FROM feed_transactions ft
+            LEFT JOIN items f ON f.id = ft.FEED_ID
             WHERE ft.ANIMAL_ID = ?
             UNION ALL
-            SELECT tt.TRANSACTION_DATE as LOG_DATE, 'Medication' as LOG_TYPE, m.SUPPLY_NAME as ITEM_NAME, 
+            SELECT tt.TRANSACTION_DATE as LOG_DATE, 'Medication' as LOG_TYPE, COALESCE(m.name, 'Item no longer listed') AS ITEM_NAME, 
                    tt.TOTAL_COST as COST, tt.REMARKS, tt.QUANTITY_USED as QTY, 'units' as UNIT, 0 as REF_ID
-            FROM TREATMENT_TRANSACTIONS tt
-            JOIN MEDICINES m ON tt.ITEM_ID = m.SUPPLY_ID
+            FROM treatment_transactions tt
+            LEFT JOIN items m ON m.id = tt.ITEM_ID
             WHERE tt.ANIMAL_ID = ?
             UNION ALL
-            SELECT vr.VACCINATION_DATE as LOG_DATE, 'Vaccination' as LOG_TYPE, v.SUPPLY_NAME as ITEM_NAME, 
+            SELECT vr.VACCINATION_DATE as LOG_DATE, 'Vaccination' as LOG_TYPE, COALESCE(v.name, 'Item no longer listed') AS ITEM_NAME, 
                    (vr.VACCINE_COST + vr.VACCINATION_COST) as COST, vr.REMARKS, vr.QUANTITY as QTY, 'doses' as UNIT, 0 as REF_ID
-            FROM VACCINATION_RECORDS vr
-            JOIN VACCINES v ON vr.ITEM_ID = v.SUPPLY_ID
+            FROM vaccination_records vr
+            LEFT JOIN items v ON v.id = vr.ITEM_ID
             WHERE vr.ANIMAL_ID = ?
             UNION ALL
-            SELECT vt.TRANSACTION_DATE as LOG_DATE, 'Vitamins' as LOG_TYPE, vs.SUPPLY_NAME as ITEM_NAME, 
+            SELECT vt.TRANSACTION_DATE as LOG_DATE, 'Vitamins' as LOG_TYPE, COALESCE(vs.name, 'Item no longer listed') AS ITEM_NAME, 
                    vt.TOTAL_COST as COST, vt.REMARKS, vt.QUANTITY_USED as QTY, 'units' as UNIT, 0 as REF_ID
-            FROM VITAMINS_SUPPLEMENTS_TRANSACTIONS vt
-            JOIN VITAMINS_SUPPLEMENTS vs ON vt.ITEM_ID = vs.SUPPLY_ID
+            FROM vitamins_supplements_transactions vt
+            LEFT JOIN items vs ON vs.id = vt.ITEM_ID
             WHERE vt.ANIMAL_ID = ?
             UNION ALL
             SELECT c.CHECKUP_DATE as LOG_DATE, 'Checkup' as LOG_TYPE, CONCAT('Vet: ', c.VET_NAME) as ITEM_NAME, 
                    c.COST as COST, c.REMARKS, 1 as QTY, 'visit' as UNIT, 0 as REF_ID
-            FROM CHECK_UPS c
+            FROM check_ups c
             WHERE c.ANIMAL_ID = ?
             UNION ALL
             SELECT ct.TRANSFER_DATE as LOG_DATE, 'Cost Transfer' as LOG_TYPE, CONCAT('To ', ct.PIGLET_COUNT, ' Piglets') as ITEM_NAME, 

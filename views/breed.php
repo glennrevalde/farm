@@ -10,7 +10,6 @@ include '../security/checkAccess.php';
 checkAccess('breed');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
 {
@@ -33,8 +32,8 @@ try {
                 b.ANIMAL_TYPE_ID, 
                 t.ANIMAL_TYPE_NAME,
                 (SELECT COUNT(a.ANIMAL_ID) FROM animal_records a WHERE a.BREED_ID = b.BREED_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold') as ANIMAL_COUNT
-            FROM BREEDS b
-            LEFT JOIN ANIMAL_TYPE t ON b.ANIMAL_TYPE_ID = t.ANIMAL_TYPE_ID
+            FROM breeds b
+            LEFT JOIN animal_type t ON b.ANIMAL_TYPE_ID = t.ANIMAL_TYPE_ID
             ORDER BY b.BREED_NAME ASC";
     
     $stmt = $conn->prepare($sql);
@@ -42,7 +41,7 @@ try {
     $breed_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // 2. Fetch Animal Types for Dropdown
-    $animal_types_sql = "SELECT * FROM Animal_Type ORDER BY ANIMAL_TYPE_NAME ASC";
+    $animal_types_sql = "SELECT * FROM animal_type ORDER BY ANIMAL_TYPE_NAME ASC";
     $stmt = $conn->prepare($animal_types_sql);
     $stmt->execute();
     $animal_types = $stmt->fetchAll(PDO::FETCH_ASSOC);

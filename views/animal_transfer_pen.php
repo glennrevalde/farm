@@ -24,15 +24,16 @@ if (isset($_GET['action'])) {
     try {
         if ($action === 'get_buildings' && isset($_GET['loc_id'])) {
             $stmt = $conn->prepare("SELECT BUILDING_ID, BUILDING_NAME FROM buildings WHERE LOCATION_ID = ? ORDER BY BUILDING_NAME");
-            $stmt->execute([$_GET['loc_id']]);
+            $stmt->execute([($USER_LOCATION_ != 1000) ? $USER_LOCATION_ : (int)$_GET['loc_id']]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         
         if ($action === 'get_pens' && isset($_GET['bldg_id'])) {
             $stmt = $conn->prepare("SELECT p.PEN_ID, p.PEN_NAME, 
                                     (SELECT COUNT(*) FROM animal_records a WHERE a.PEN_ID = p.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold') as ANIMAL_COUNT 
-                                    FROM pens p WHERE p.BUILDING_ID = ? ORDER BY p.PEN_NAME");
-            $stmt->execute([$_GET['bldg_id']]);
+                                    FROM pens p JOIN buildings bl ON p.BUILDING_ID = bl.BUILDING_ID
+                                    WHERE p.BUILDING_ID = ? AND (? = 1000 OR bl.LOCATION_ID = ?) ORDER BY p.PEN_NAME");
+            $stmt->execute([(int)$_GET['bldg_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
         
@@ -42,16 +43,16 @@ if (isset($_GET['action'])) {
                     LEFT JOIN animal_type t ON a.ANIMAL_TYPE_ID = t.ANIMAL_TYPE_ID
                     LEFT JOIN breeds b ON a.BREED_ID = b.BREED_ID
                     WHERE a.PEN_ID = ? $statusClause 
+                      AND (? = 1000 OR a.LOCATION_ID = ?)
                     ORDER BY a.TAG_NO";
             $stmt = $conn->prepare($sql);
-            $stmt->execute([$_GET['pen_id']]);
+            $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)); exit;
         }
     } catch (Exception $e) { echo json_encode([]); exit; }
 }
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // Auto-assign location filter if user is restricted
 if ($USER_LOCATION_ != 1000) {

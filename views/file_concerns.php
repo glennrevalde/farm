@@ -9,7 +9,6 @@ include '../security/checkAccess.php';
 checkAccess('file_concerns');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $user_id = $_SESSION['user']['USER_ID'] ?? 1;
 

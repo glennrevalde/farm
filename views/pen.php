@@ -10,7 +10,6 @@ include '../security/checkAccess.php';
 checkAccess('pen');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php';
 
 if($_SESSION['user']['USER_TYPE'] < 3)
@@ -38,17 +37,15 @@ try {
             l.LOCATION_ID,
             l.LOCATION_NAME,
             (SELECT COUNT(a.ANIMAL_ID) FROM animal_records a WHERE a.PEN_ID = p.PEN_ID AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold') as ANIMAL_COUNT
-        FROM PENS p
-        LEFT JOIN BUILDINGS b ON p.BUILDING_ID = b.BUILDING_ID
-        LEFT JOIN LOCATIONS l ON b.LOCATION_ID = l.LOCATION_ID
+        FROM pens p
+        LEFT JOIN buildings b ON p.BUILDING_ID = b.BUILDING_ID
+        LEFT JOIN locations l ON b.LOCATION_ID = l.LOCATION_ID
     ";
 
     // Apply location restriction if user is not Super Admin
     if ($USER_LOCATION_ != 1000) {
         $sql .= " WHERE l.LOCATION_ID = :loc_id ";
     }
-
-    // We don't strictly need SQL ORDER BY here since we do a natural sort in PHP right after
     
     $stmt = $conn->prepare($sql);
     if ($USER_LOCATION_ != 1000) {
@@ -61,7 +58,6 @@ try {
     // ====================================================================================
     // TRUE NATURAL SORTING (PHP)
     // Sorts alphabetically first, then numerically when it encounters numbers.
-    // E.g., Boar Pen 1 -> Farrowing Pen 1 -> Pen 1 -> Pen 2 -> Pen 10
     // ====================================================================================
     usort($pen_data, function($a, $b) {
         return strnatcasecmp($a['PEN_NAME'], $b['PEN_NAME']);
@@ -70,11 +66,11 @@ try {
 
     // 2. Fetch Locations for Dropdown
     if ($USER_LOCATION_ != 1000) {
-        $loc_stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
+        $loc_stmt = $conn->prepare("SELECT LOCATION_ID, LOCATION_NAME FROM locations WHERE LOCATION_ID = ? ORDER BY LOCATION_NAME ASC");
         $loc_stmt->execute([$USER_LOCATION_]);
         $locations_data = $loc_stmt->fetchAll(PDO::FETCH_ASSOC);
     } else {
-        $locations_data = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM LOCATIONS ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $locations_data = $conn->query("SELECT LOCATION_ID, LOCATION_NAME FROM locations ORDER BY LOCATION_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
     }
 
 } catch (Exception $e) {
@@ -198,7 +194,6 @@ try {
         .search-input:focus { border-color: var(--emerald); box-shadow: 0 0 0 3px var(--emerald-glow); }
         .search-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none;}
 
-        /* Lock Badge Wrapper */
         .select-wrap { position: relative; display: flex; align-items: center;}
         .select-wrap .form-control, .select-wrap .form-select { flex: 1; }
         .select-wrap .lock-badge { display: none; position: absolute; right: 14px; color: var(--emerald); font-size: 0.9rem; pointer-events: none;}
@@ -302,23 +297,16 @@ try {
         @media (max-width: 768px) {
             .container { padding: 1rem; }
             .page-header { flex-direction: column; align-items: flex-start; }
-            
-            /* UI & Modal Adjustments */
             .modal-header, .modal-footer { padding: 1rem 1.25rem; }
             .modal-body { padding: 1.25rem; }
             .modal-footer { flex-direction: column-reverse; gap: 0.75rem; }
             .btn-cancel, .btn-confirm { width: 100%; justify-content: center; }
-            
-            /* Table to Cards CSS fixes */
             .table-section { background: transparent; border: none; box-shadow: none; }
             .section-header { background: var(--bg-surface); border-radius: var(--radius-lg); margin-bottom: 1rem; border: 1px solid var(--border); }
             .table-scroll-wrapper { overflow-x: visible; }
-            
-            /* CRITICAL FIX: Override the 800px min-width */
             .data-table { min-width: 100%; } 
             .data-table thead { display: none; }
             .data-table, .data-table tbody, .data-table tr, .data-table td { display: block; width: 100%; box-sizing: border-box; }
-            
             .data-table tr {
                 background: var(--bg-surface); border: 1px solid var(--border);
                 border-radius: var(--radius-lg); margin-bottom: 1rem; padding: 1rem;
@@ -330,13 +318,10 @@ try {
                 gap: 1rem;
             }
             .data-table td:last-child { border-bottom: none; padding-top: 1rem; padding-bottom: 0; justify-content: flex-end;}
-            
             .data-table td::before {
                 content: attr(data-label); font-weight: 700; color: var(--text-muted);
                 font-size: 0.75rem; text-transform: uppercase; text-align: left; flex-shrink: 0; margin-top: 2px;
             }
-            
-            /* Specifically fix the path info layout on mobile cards */
             .path-info { justify-content: flex-end; flex-wrap: wrap; }
         }
     </style>
@@ -576,16 +561,14 @@ try {
 
     // --- CLIENT SIDE PAGINATION VARIABLES ---
     let currentPage = 1;
-    const rowsPerPage = 10; // Change this if you want more rows per page
+    const rowsPerPage = 10; 
 
     document.addEventListener('DOMContentLoaded', function() {
-        // Initialize Toasts from PHP redirect messages
         <?php if (!empty($msg)): ?>
-            showToast("<?= addslashes(urldecode($msg)) ?>", "<?= $status === 'success' ? 'success' : 'error' ?>");
+            showToast(<?= json_encode(htmlspecialchars(urldecode((string)$msg), ENT_QUOTES)) ?>, "<?= $status === 'success' ? 'success' : 'error' ?>");
             window.history.replaceState(null, null, window.location.pathname);
         <?php endif; ?>
 
-        // Pre-load buildings for filters and add modal if user is restricted
         if (USER_LOCATION != 1000) {
             loadBuildingsFilter(USER_LOCATION);
             const savedBld = localStorage.getItem('last_pen_building');
@@ -594,9 +577,12 @@ try {
             document.getElementById('wrap-add-loc').classList.add('locked');
             document.getElementById('wrap-edit-loc').classList.add('locked');
         } else {
-            // Apply initial pagination if not restricted
             applyFiltersAndPagination();
         }
+
+        // Setup real-time validation listeners
+        document.getElementById('add_pen_name').addEventListener('input', checkRealTimeAdd);
+        document.getElementById('add_building_id').addEventListener('change', checkRealTimeAdd);
     });
 
     function showToast(msg, type = 'success') {
@@ -608,13 +594,55 @@ try {
         setTimeout(() => t.remove(), 3500);
     }
 
+    // =======================================================
+    // --- FRONTEND DUPLICATE CHECKER ---
+    // =======================================================
+    function isDuplicatePen(penName, buildingId, excludePenId = null) {
+        if (!penName || !buildingId) return false;
+
+        const rows = document.querySelectorAll('#pen-table tr:not(.empty-state)');
+        let isDuplicate = false;
+        
+        rows.forEach(row => {
+            const existingName = row.dataset.name.toLowerCase().trim();
+            const existingBldg = row.dataset.bldg;
+            const existingId = row.dataset.id;
+            
+            if (existingName === penName.toLowerCase().trim() && existingBldg === buildingId) {
+                if (excludePenId === null || existingId !== excludePenId) {
+                    isDuplicate = true;
+                }
+            }
+        });
+        
+        return isDuplicate;
+    }
+
+    // --- REAL-TIME VALIDATION UI UPDATES ---
+    function checkRealTimeAdd() {
+        const name = document.getElementById('add_pen_name').value;
+        const bld = document.getElementById('add_building_id').value;
+        const saveBtn = document.querySelector('#addModal .btn-confirm');
+        
+        if (isDuplicatePen(name, bld)) {
+            document.getElementById('add_pen_name').style.borderColor = 'var(--red)';
+            saveBtn.disabled = true;
+            saveBtn.style.opacity = '0.5';
+            saveBtn.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Duplicate Found';
+        } else {
+            document.getElementById('add_pen_name').style.borderColor = '';
+            saveBtn.disabled = false;
+            saveBtn.style.opacity = '1';
+            saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Save Pen';
+        }
+    }
+
     // --- JS TRUE NATURAL SORTING ---
     function sortData(val) {
         const tbody = document.getElementById('pen-table');
         const rows = Array.from(tbody.querySelectorAll('tr:not(.empty-state)'));
         if(rows.length === 0) return;
 
-        // Sort the raw DOM elements using localeCompare with numeric mode enabled
         rows.sort((a, b) => {
             if (val === 'name_asc') {
                 return a.dataset.name.localeCompare(b.dataset.name, undefined, { numeric: true, sensitivity: 'base' });
@@ -622,15 +650,11 @@ try {
             if (val === 'name_desc') {
                 return b.dataset.name.localeCompare(a.dataset.name, undefined, { numeric: true, sensitivity: 'base' });
             }
-            
             if (val === 'count_desc') return parseInt(b.dataset.count) - parseInt(a.dataset.count);
             if (val === 'count_asc') return parseInt(a.dataset.count) - parseInt(b.dataset.count);
         });
         
-        // Re-append to DOM in sorted order
         rows.forEach(row => tbody.appendChild(row));
-        
-        // Reset to page 1 and re-paginate
         currentPage = 1;
         applyFiltersAndPagination();
     }
@@ -644,7 +668,6 @@ try {
         const tbody = document.getElementById('pen-table');
         const rows = Array.from(tbody.querySelectorAll('tr:not(.empty-state)'));
         
-        // 1. Determine which rows match the filters
         let filteredRows = [];
         rows.forEach(r => {
             const text = r.innerText.toLowerCase();
@@ -658,30 +681,26 @@ try {
             if(matchTerm && matchLoc && matchBldg) {
                 filteredRows.push(r);
             } else {
-                r.style.display = 'none'; // Hide non-matching immediately
+                r.style.display = 'none';
             }
         });
 
-        // 2. Calculate Pagination
         const totalPages = Math.ceil(filteredRows.length / rowsPerPage);
         
-        // Safety bounds for current page
         if (currentPage > totalPages && totalPages > 0) currentPage = totalPages;
         if (currentPage < 1) currentPage = 1;
 
         const startIndex = (currentPage - 1) * rowsPerPage;
         const endIndex = startIndex + rowsPerPage;
 
-        // 3. Show only the slice for the current page
         filteredRows.forEach((r, index) => {
             if (index >= startIndex && index < endIndex) {
-                r.style.display = ''; // Let CSS rules take over
+                r.style.display = ''; 
             } else {
                 r.style.display = 'none';
             }
         });
 
-        // 4. Update UI (Empty State & Buttons)
         document.getElementById('empty-state').style.display = filteredRows.length === 0 ? 'block' : 'none';
         renderPaginationControls(totalPages);
     }
@@ -690,9 +709,8 @@ try {
         const container = document.getElementById('paginationControls');
         container.innerHTML = '';
         
-        if (totalPages <= 1) return; // Hide pagination if only 1 page
+        if (totalPages <= 1) return;
 
-        // Previous Button
         const prev = document.createElement('button');
         prev.className = 'pg-btn';
         prev.innerHTML = '<i class="fa-solid fa-chevron-left"></i> Prev';
@@ -700,7 +718,6 @@ try {
         prev.onclick = () => { currentPage--; applyFiltersAndPagination(); };
         container.appendChild(prev);
 
-        // Page Numbers
         for(let i = 1; i <= totalPages; i++) {
             const btn = document.createElement('button');
             btn.className = `pg-btn ${i === currentPage ? 'active' : ''}`;
@@ -709,7 +726,6 @@ try {
             container.appendChild(btn);
         }
 
-        // Next Button
         const next = document.createElement('button');
         next.className = 'pg-btn';
         next.innerHTML = 'Next <i class="fa-solid fa-chevron-right"></i>';
@@ -767,6 +783,8 @@ try {
                     });
                     targetSelect.disabled = false;
                 }
+                // Trigger real-time check after loading options if it's the add modal
+                if(targetSelectId === 'add_building_id') checkRealTimeAdd();
             })
             .catch(() => { targetSelect.innerHTML = '<option value="">Error Loading</option>'; });
     }
@@ -774,6 +792,7 @@ try {
     // --- MODAL TRIGGERS ---
     function openAddModal() {
         document.getElementById('addPenForm').reset();
+        checkRealTimeAdd(); // Reset visual state
         
         const locSelect = document.getElementById('add_location_id');
         const bldgSelect = document.getElementById('add_building_id');
@@ -810,8 +829,8 @@ try {
         document.getElementById('edit_pen_id').value = penId;
         document.getElementById('edit_pen_name').value = row.querySelector('.col-name').textContent.trim();
         document.getElementById('edit_location_id').value = locationId;
+        document.getElementById('edit_pen_name').style.borderColor = ''; // reset styling
 
-        // Preload buildings and set selected
         loadBuildingsModal(locationId, 'edit_building_id', buildingId);
         
         document.getElementById('editModal').classList.add('show');
@@ -828,20 +847,27 @@ try {
     function closeAddModal() { document.getElementById('addModal').classList.remove('show'); }
     function closeEditModal() { document.getElementById('editModal').classList.remove('show'); }
     
+    // --- FORM SUBMISSION WITH VALIDATION ---
     function submitAddForm() { 
         const form = document.getElementById('addPenForm');
-        if(form.checkValidity()) {
-            const loc = document.getElementById('add_location_id').value;
+        
+        if (form.checkValidity()) {
+            const name = document.getElementById('add_pen_name').value;
             const bld = document.getElementById('add_building_id').value;
+            const loc = document.getElementById('add_location_id').value;
             
-            // For super admins, save the selected location
-            if (USER_LOCATION == 1000 && loc) {
-                localStorage.setItem('last_pen_location', loc);
+            // FRONTEND VALIDATION TRIGGER
+            if (isDuplicatePen(name, bld)) {
+                showToast(`Validation Error: '${name}' already exists in this building.`, 'error');
+                
+                document.getElementById('add_pen_name').style.borderColor = 'var(--red)';
+                setTimeout(() => document.getElementById('add_pen_name').style.borderColor = '', 3000);
+                return; 
             }
-            // For everyone, save the selected building
-            if (bld) {
-                localStorage.setItem('last_pen_building', bld);
-            }
+
+            // Save preferences
+            if (USER_LOCATION == 1000 && loc) localStorage.setItem('last_pen_location', loc);
+            if (bld) localStorage.setItem('last_pen_building', bld);
             
             form.submit();
         } else {
@@ -851,8 +877,25 @@ try {
     
     function submitEditForm() { 
         const form = document.getElementById('editPenForm');
-        if(form.checkValidity()) form.submit();
-        else form.reportValidity();
+        
+        if (form.checkValidity()) {
+            const id = document.getElementById('edit_pen_id').value;
+            const name = document.getElementById('edit_pen_name').value;
+            const bld = document.getElementById('edit_building_id').value;
+            
+            // FRONTEND VALIDATION TRIGGER
+            if (isDuplicatePen(name, bld, id)) {
+                showToast(`Validation Error: '${name}' already exists in this building.`, 'error');
+                
+                document.getElementById('edit_pen_name').style.borderColor = 'var(--red)';
+                setTimeout(() => document.getElementById('edit_pen_name').style.borderColor = '', 3000);
+                return;
+            }
+
+            form.submit();
+        } else {
+            form.reportValidity();
+        }
     }
 
     // Close on outside click

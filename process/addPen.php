@@ -1,9 +1,11 @@
 <?php
-session_start(); // 1. Start Session
+if (session_status() === PHP_SESSION_NONE) session_start(); // 1. Start Session
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['pen']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -31,13 +33,24 @@ try {
         throw new Exception("Database connection failed.");
     }
 
+    // --- BACKEND VALIDATION: Check for Duplicate ---
+    $check_sql = "SELECT COUNT(*) FROM pens WHERE LOWER(PEN_NAME) = LOWER(:pen_name) AND BUILDING_ID = :building_id";
+    $check_stmt = $conn->prepare($check_sql);
+    $check_stmt->execute([':pen_name' => $pen_name, ':building_id' => $building_id]);
+    
+    if ($check_stmt->fetchColumn() > 0) {
+        header("Location: $redirect_page?status=error&msg=" . urlencode("Validation Error: Pen '$pen_name' already exists in this building."));
+        exit;
+    }
+    // -----------------------------------------------
+
     // ---------------------------------------------------------
     // START TRANSACTION
     // ---------------------------------------------------------
     $conn->beginTransaction();
 
     // 1. INSERT NEW PEN
-    $sqlInsert = "INSERT INTO PENS (PEN_NAME, BUILDING_ID) VALUES (:pen_name, :building_id)";
+    $sqlInsert = "INSERT INTO pens (PEN_NAME, BUILDING_ID) VALUES (:pen_name, :building_id)";
     $stmt = $conn->prepare($sqlInsert);
     
     // Execute Insert
@@ -54,7 +67,7 @@ try {
 
     // 3. Get Building Name for better logging
     $bldg_name = "Unknown Building";
-    $bldg_sql = "SELECT BUILDING_NAME FROM BUILDINGS WHERE BUILDING_ID = :bid";
+    $bldg_sql = "SELECT BUILDING_NAME FROM buildings WHERE BUILDING_ID = :bid";
     $bldg_stmt = $conn->prepare($bldg_sql);
     $bldg_stmt->execute([':bid' => $building_id]);
     
@@ -65,7 +78,7 @@ try {
     // 4. INSERT AUDIT LOG
     $logDetails = "Added new Pen: $pen_name (Building: $bldg_name, ID: $new_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'ADD_PEN', 'PENS', :details, :ip)";
@@ -98,7 +111,7 @@ try {
 
     $errorMsg = $e->getMessage();
     
-    // Check for MySQL Duplicate Entry Error (Code 1062)
+    // Check for MySQL Duplicate Entry Error (Code 1062) fallback
     if ($e->errorInfo[1] == 1062) {
         $errorMsg = "Pen '$pen_name' already exists in this building.";
     }

@@ -2,7 +2,11 @@
 // globalxadminzportal/change_password.php
 // Used for first-time login forced password change
 session_start();
-if (!isset($_SESSION['admin'])) { header('Location: login.php'); exit; }
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
+if (!isset($_SESSION['user_id'])) { header('Location: login.php'); exit; }
+$home = ((int)($_SESSION['is_global'] ?? 0) === 1) ? 'farm_page.php' : 'my_farms.php';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -45,7 +49,7 @@ if (!isset($_SESSION['admin'])) { header('Location: login.php'); exit; }
 </head>
 <body>
 <div class="wrap">
-    <div class="logo">🌾 FarmPro</div>
+    <div class="logo">FarmPro</div>
     <div class="title">Set New Password</div>
     <div class="sub">For security, please change your password before continuing.</div>
 
@@ -79,7 +83,7 @@ if (!isset($_SESSION['admin'])) { header('Location: login.php'); exit; }
     </div>
 
     <button class="btn" id="btnChange" onclick="changePassword()">Update Password</button>
-    <a href="farm_page.php" class="skip-link">Skip for now →</a>
+    <a href="<?= $home ?>" class="skip-link">Skip for now →</a>
 </div>
 
 <script>
@@ -130,7 +134,7 @@ if (!isset($_SESSION['admin'])) { header('Location: login.php'); exit; }
 
         if (data.success) {
             showAlert('success', '  Password updated! Redirecting…');
-            setTimeout(() => window.location.href = 'farm_page.php', 1200);
+            setTimeout(() => window.location.href = '<?= $home ?>', 1200);
         } else {
             showAlert('error', '  ' + data.message);
             btn.disabled = false; btn.textContent = 'Update Password';

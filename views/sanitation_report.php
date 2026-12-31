@@ -8,7 +8,7 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('sanitation_waste_management_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // --- 1. GET FILTER INPUTS ---
 $location_id  = $_GET['location'] ?? '';
@@ -20,50 +20,15 @@ try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     // --- 2. BUILD SQL QUERY ---
-    // Fetch items where ITEM_TYPE_ID = 5 (Sanitation & Waste Manage)
-    $sql = "SELECT 
-            i.ITEM_ID,
-            i.ITEM_NAME,
-            i.ITEM_DESCRIPTION,
-            DATE_FORMAT(i.DATE_OF_PURCHASE, '%m/%d/%Y') as DATE_OF_PURCHASE_FMT,
-            i.QUANTITY,
-            i.UNIT_COST,
-            i.TOTAL_COST,
-            i.LOCATION_ID,
-            l.LOCATION_NAME,
-            DATE_FORMAT(i.CREATED_AT, '%m/%d/%Y') as DATE_ADDED_FMT
-        FROM items i
-        LEFT JOIN locations l ON i.LOCATION_ID = l.LOCATION_ID
-        WHERE i.ITEM_TYPE_ID = 5";
-
-    $params = [];
-
-    // Filter: Location
-    if ($location_id) {
-        $sql .= " AND i.LOCATION_ID = :loc_id";
-        $params[':loc_id'] = $location_id;
-    }
-
-    // Filter: Purchase/Added Date Range
-    if ($date_from && $date_to) {
-        $sql .= " AND DATE(i.CREATED_AT) BETWEEN :date_from AND :date_to";
-        $params[':date_from'] = $date_from;
-        $params[':date_to']   = $date_to;
-    }
-
-    // Filter: Search
-    if ($search_term) {
-        $search_pattern = "%" . strtolower($search_term) . "%";
-        $sql .= " AND (LOWER(i.ITEM_NAME) LIKE :search1 OR LOWER(i.ITEM_DESCRIPTION) LIKE :search2)";
-        $params[':search1'] = $search_pattern;
-        $params[':search2'] = $search_pattern;
-    }
-
-    $sql .= " ORDER BY i.DATE_OF_PURCHASE DESC, i.ITEM_NAME ASC"; 
-
-    $stmt = $conn->prepare($sql);
-    $stmt->execute($params);
-    $raw_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    // Purchases of the category: bills, item receipts and checks in the books (Accounting), and the farm's
+    // purchase records from before it had its books
+    $raw_data = farm_purchase_lines($conn, 'Sanitation & Waste Management', [
+        'location_id' => $location_id ?: null,
+        'date_from'   => ($date_from && $date_to) ? $date_from : null,
+        'date_to'     => ($date_from && $date_to) ? $date_to : null,
+        'search'      => $search_term,
+        'status'      => '',
+    ]);
 
     // --- 3. PROCESS DATA & STATS ---
     $items = [];

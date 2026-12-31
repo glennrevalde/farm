@@ -8,7 +8,7 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('farm_equipment_tools_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 
 // --- 1. GET FILTER INPUTS ---
 $location_id  = $_GET['location'] ?? '';
@@ -23,80 +23,17 @@ try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
     // --- 2. BUILD SQL QUERY ---
-    // Fetch items where ITEM_TYPE_ID = 4 (Farm Equipment & Tools)
-    $sql = "SELECT 
-            i.ITEM_ID,
-            i.ITEM_NAME,
-            i.ITEM_DESCRIPTION,
-            DATE_FORMAT(i.DATE_OF_PURCHASE, '%m/%d/%Y') as DATE_OF_PURCHASE_FMT,
-            i.QUANTITY,
-            i.UNIT_COST,
-            i.TOTAL_COST,
-            i.LOCATION_ID,
-            i.ITEM_TYPE_ID,
-            l.LOCATION_NAME,
-            DATE_FORMAT(i.CREATED_AT, '%m/%d/%Y') as DATE_ADDED_FMT
-        FROM items i
-        LEFT JOIN locations l ON i.LOCATION_ID = l.LOCATION_ID
-        WHERE i.ITEM_TYPE_ID = 4";
+    // Purchases of the category: bills, item receipts and checks in the books (Accounting), and the farm's
+    // purchase records from before it had its books
+    $raw_data = farm_purchase_lines($conn, 'Farm Equipment & Tools', [
+        'location_id' => $location_id ?: null,
+        'date_from'   => ($date_from && $date_to) ? $date_from : null,
+        'date_to'     => ($date_from && $date_to) ? $date_to : null,
+        'search'      => $search_term,
+        'status'      => '',
+    ]);
 
-    $params = [];
-
-    // Filter: Location
-    if ($location_id) {
-        $sql .= " AND i.LOCATION_ID = :loc_id";
-        $params[':loc_id'] = $location_id;
-    }
-
-    // Filter: Purchase/Added Date Range
-    if ($date_from && $date_to) {
-        $sql .= " AND DATE(i.CREATED_AT) BETWEEN :date_from AND :date_to";
-        $params[':date_from'] = $date_from;
-        $params[':date_to']   = $date_to;
-    }
-
-    // Filter: Search (CASE INSENSITIVE)
-    if ($search_term) {
-        $search_pattern = "%" . strtolower($search_term) . "%";
-        $sql .= " AND (LOWER(i.ITEM_NAME) LIKE :search1 OR LOWER(i.ITEM_DESCRIPTION) LIKE :search2)";
-        $params[':search1'] = $search_pattern;
-        $params[':search2'] = $search_pattern;
-    }
-
-    $sql .= " ORDER BY i.DATE_OF_PURCHASE DESC, i.ITEM_NAME ASC"; 
-
-    $stmt = $conn->prepare($sql);
-    $stmt->execute($params);
-    $raw_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    // --- DEBUG OUTPUT (Remove after testing) ---
     $debug_info = '';
-    if ($debug_mode && $search_term) {
-        $debug_info = "<div style='background: rgba(220, 38, 38, 0.1); color: #f87171; border: 1px solid rgba(220, 38, 38, 0.3); padding: 1.5rem; margin-bottom: 2rem; border-radius: 12px; font-family: var(--font-mono); font-size: 0.85rem;'>";
-        $debug_info .= "<strong style='color: #ef4444;'><i class='fa-solid fa-bug'></i> DEBUG MODE ACTIVE</strong><br><br>";
-        $debug_info .= "Search term: '" . htmlspecialchars($search_term) . "'<br>";
-        $debug_info .= "Lowercase search: '" . strtolower($search_term) . "'<br>";
-        $debug_info .= "Search pattern: '%" . strtolower($search_term) . "%'<br>";
-        $debug_info .= "Results found: " . count($raw_data) . "<br><br>";
-        $debug_info .= "<details><summary style='cursor: pointer; font-weight: bold; margin-bottom: 10px;'>Click to see SQL Query</summary><pre style='background: rgba(0,0,0,0.3); padding: 15px; overflow: auto; border-radius: 8px; margin-top: 10px;'>" . htmlspecialchars($sql) . "</pre></details>";
-        
-        // Check if any items contain search term regardless of ITEM_TYPE_ID
-        $test_sql = "SELECT ITEM_NAME, ITEM_TYPE_ID FROM items WHERE LOWER(ITEM_NAME) LIKE :search1 OR LOWER(ITEM_DESCRIPTION) LIKE :search2";
-        $test_stmt = $conn->prepare($test_sql);
-        $search_pattern = "%" . strtolower($search_term) . "%";
-        $test_stmt->execute([':search1' => $search_pattern, ':search2' => $search_pattern]);
-        $test_results = $test_stmt->fetchAll(PDO::FETCH_ASSOC);
-        
-        $debug_info .= "<br><strong style='color: #fff;'>All items matching '" . htmlspecialchars($search_term) . "' (any type):</strong><br>";
-        if ($test_results) {
-            foreach ($test_results as $test) {
-                $debug_info .= "- " . htmlspecialchars($test['ITEM_NAME']) . " (Type ID: " . $test['ITEM_TYPE_ID'] . ")<br>";
-            }
-        } else {
-            $debug_info .= "No items found in entire database!<br>";
-        }
-        $debug_info .= "</div>";
-    }
 
     // --- 3. PROCESS DATA & STATS ---
     $items = [];

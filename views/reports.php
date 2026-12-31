@@ -8,7 +8,7 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('reports');
 include '../common/navbar.php';
-include '../common/chat_support.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
 include '../functions/getUsersLocation.php';
 
 // --- FETCH DYNAMIC STATS ---
@@ -19,44 +19,43 @@ $stats = [
 ];
 
 try {
+    // purchases of stock are recorded in the books (Accounting)
+    $today = (string)$conn->query('SELECT CURDATE()')->fetchColumn();
+    $monthStart = substr($today, 0, 8) . '01';
     if ($USER_LOCATION_ != 1000) {
         $loc_id = (int)$USER_LOCATION_;
         
         // Count today's data entries for this location
         $today_sql = "SELECT 
             (SELECT COUNT(*) FROM animal_records WHERE DATE(CREATED_AT) = CURDATE() AND LOCATION_ID = $loc_id) +
-            (SELECT COUNT(*) FROM ITEMS WHERE DATE(CREATED_AT) = CURDATE() AND LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM feed_transactions t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.TRANSACTION_DATE) = CURDATE() AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM treatment_transactions t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.TRANSACTION_DATE) = CURDATE() AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM animal_misc_fees t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE DATE(t.CREATED_AT) = CURDATE() AND a.LOCATION_ID = $loc_id)";
-        $stats['today_records'] = $conn->query($today_sql)->fetchColumn();
+        $stats['today_records'] = $conn->query($today_sql)->fetchColumn() + farm_purchase_count($conn, $today, $today, $loc_id);
 
         // Count this month's data entries for this location
         $month_sql = "SELECT 
             (SELECT COUNT(*) FROM animal_records WHERE MONTH(CREATED_AT) = MONTH(CURDATE()) AND YEAR(CREATED_AT) = YEAR(CURDATE()) AND LOCATION_ID = $loc_id) +
-            (SELECT COUNT(*) FROM ITEMS WHERE MONTH(CREATED_AT) = MONTH(CURDATE()) AND YEAR(CREATED_AT) = YEAR(CURDATE()) AND LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM feed_transactions t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE MONTH(t.TRANSACTION_DATE) = MONTH(CURDATE()) AND YEAR(t.TRANSACTION_DATE) = YEAR(CURDATE()) AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM treatment_transactions t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE MONTH(t.TRANSACTION_DATE) = MONTH(CURDATE()) AND YEAR(t.TRANSACTION_DATE) = YEAR(CURDATE()) AND a.LOCATION_ID = $loc_id) +
             (SELECT COUNT(*) FROM animal_misc_fees t JOIN animal_records a ON t.ANIMAL_ID = a.ANIMAL_ID WHERE MONTH(t.CREATED_AT) = MONTH(CURDATE()) AND YEAR(t.CREATED_AT) = YEAR(CURDATE()) AND a.LOCATION_ID = $loc_id)";
-        $stats['month_records'] = $conn->query($month_sql)->fetchColumn();
+        $stats['month_records'] = $conn->query($month_sql)->fetchColumn() + farm_purchase_count($conn, $monthStart, $today, $loc_id);
         
     } else {
         // Super Admin (All Locations)
         $today_sql = "SELECT 
             (SELECT COUNT(*) FROM animal_records WHERE DATE(CREATED_AT) = CURDATE()) +
-            (SELECT COUNT(*) FROM ITEMS WHERE DATE(CREATED_AT) = CURDATE()) +
             (SELECT COUNT(*) FROM feed_transactions WHERE DATE(TRANSACTION_DATE) = CURDATE()) +
             (SELECT COUNT(*) FROM treatment_transactions WHERE DATE(TRANSACTION_DATE) = CURDATE()) +
             (SELECT COUNT(*) FROM animal_misc_fees WHERE DATE(CREATED_AT) = CURDATE())";
-        $stats['today_records'] = $conn->query($today_sql)->fetchColumn();
+        $stats['today_records'] = $conn->query($today_sql)->fetchColumn() + farm_purchase_count($conn, $today, $today);
 
         $month_sql = "SELECT 
             (SELECT COUNT(*) FROM animal_records WHERE MONTH(CREATED_AT) = MONTH(CURDATE()) AND YEAR(CREATED_AT) = YEAR(CURDATE())) +
-            (SELECT COUNT(*) FROM ITEMS WHERE MONTH(CREATED_AT) = MONTH(CURDATE()) AND YEAR(CREATED_AT) = YEAR(CURDATE())) +
             (SELECT COUNT(*) FROM feed_transactions WHERE MONTH(TRANSACTION_DATE) = MONTH(CURDATE()) AND YEAR(TRANSACTION_DATE) = YEAR(CURDATE())) +
             (SELECT COUNT(*) FROM treatment_transactions WHERE MONTH(TRANSACTION_DATE) = MONTH(CURDATE()) AND YEAR(TRANSACTION_DATE) = YEAR(CURDATE())) +
             (SELECT COUNT(*) FROM animal_misc_fees WHERE MONTH(CREATED_AT) = MONTH(CURDATE()) AND YEAR(CREATED_AT) = YEAR(CURDATE()))";
-        $stats['month_records'] = $conn->query($month_sql)->fetchColumn();
+        $stats['month_records'] = $conn->query($month_sql)->fetchColumn() + farm_purchase_count($conn, $monthStart, $today);
     }
 } catch (Exception $e) {
     error_log("Report stats error: " . $e->getMessage());

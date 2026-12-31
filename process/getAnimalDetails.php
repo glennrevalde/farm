@@ -4,6 +4,8 @@ error_reporting(0);
 ini_set('display_errors', 0);
 header('Content-Type: application/json');
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_record']);
 
 if (isset($_GET['animal_id'])) {
     $id = $_GET['animal_id'];
@@ -34,9 +36,9 @@ if (isset($_GET['animal_id'])) {
                 a.FATHER_ID,
                 m.TAG_NO AS MOTHER_TAG,
                 f.TAG_NO AS FATHER_TAG
-                FROM Animal_Records a
-                LEFT JOIN Animal_Records m ON a.MOTHER_ID = m.ANIMAL_ID
-                LEFT JOIN Animal_Records f ON a.FATHER_ID = f.ANIMAL_ID
+                FROM animal_records a
+                LEFT JOIN animal_records m ON a.MOTHER_ID = m.ANIMAL_ID
+                LEFT JOIN animal_records f ON a.FATHER_ID = f.ANIMAL_ID
                 WHERE a.ANIMAL_ID = :id";
                 
         $stmt = $conn->prepare($sql);

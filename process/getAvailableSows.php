@@ -1,6 +1,8 @@
 <?php
 // process/getAvailableSows.php
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_record']);
 header('Content-Type: application/json');
 
 try {

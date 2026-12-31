@@ -14,6 +14,7 @@
 // the human-friendly code the farm owner shares with employees (e.g. FP-744F00).
 // Each farm has its own unique farm_code. db_key is internal and never user-facing.
 
+ini_set('display_errors', '0');
 header('Content-Type: application/json');
 
 require_once '../config/SadminConnection.php';
@@ -59,7 +60,7 @@ if ($dupCheck->fetch()) {
     exit;
 }
 
-$hashed = password_hash($password, PASSWORD_BCRYPT);
+$hashed = password_hash($password, PASSWORD_DEFAULT);
 
 // ══════════════════════════════════════════════════════════════════════════════
 // PATH A — SUPERADMIN
@@ -155,76 +156,13 @@ $tenant_user_id = null;
 
 
 try {
-    $clean_phone = preg_replace('/[^0-9]/', '', $phone_no);
-
-    $tenantInsert = $farmConn->prepare("
-        INSERT INTO users
-            (FULL_NAME, EMAIL, PASSWORD, CREATED_AT, USER_TYPE, CONTACT_INFO, GOOGLE_ID, IS_ACTIVE, LOCATION_ID)
-        VALUES (?, ?, ?, NOW(), 1, ?, NULL, 0, NULL)
-    ");
-    $tenantInsert->execute([$full_name, $email, $hashed, $clean_phone ? (int)$clean_phone : null]);
-    $tenant_user_id = (int)$farmConn->lastInsertId();
-
-    $tenantAccess = $farmConn->prepare("
-        INSERT INTO access_control (
-            user_id,
-            dashboard, animal_record, farm_roles, employee_list,
-            animal_type, location, building, pen, breed,
-            veterinary, diseases, buyer, suppliers,
-            costing, animal_cost,
-            feed_consumption, medication_treatment, vaccinations,
-            vitamins_supplements, veterinary_checkups,
-            farm, animal_class, edit_bio_info, event_scheduler,
-            animal_transfer, sow_status, fcr_management, animal_weights,
-            animal_operations, sow_cards, birth_certificate, cost_transfer,
-            analytics_dashboard, animals_livestock_analytics, medicine_analytics,
-            vitamins_supplements_analytics, vaccines_analytics,
-            feeds_feeding_analytics, housing_facilities_analytics,
-            farm_equipment_tools_analytics, sanitation_waste_analytics,
-            breeding_reproduction_analytics, administration_records_analytics,
-            maintenance_parts_analytics, utilities_consumables_analytics,
-            others_analytics,
-            reports, animal_report, active_users_report, medicine_report,
-            feeds_feeding_supplies_report, housing_facilities_report,
-            farm_equipment_tools_report, sanitation_waste_management_report,
-            breeding_reproduction_report, administration_records_report,
-            maintenance_parts_report, utilities_consumables_report,
-            vitamins_supplements_report, vaccine_report, others_report,
-            audit_log_report, medication_report, vaccination_report,
-            vitamins_supplements_transaction_report, feeding_transaction_report,
-            animal_sales_report,
-            transactions, individual_operations, feeding, medication,
-            vitamins_supplements_trans, check_ups, vaccination, purchases,
-            sell_animals,
-            batch_group_operations, group_medication, group_vitamins,
-            group_checkup, group_vaccination, group_sell_animals,
-            settings, manage_accounts, audit_logs,
-            created_at
-        )
-        VALUES (
-            ?,
-            0,0,0,0, 0,0,0,0,0,
-            0,0,0, 0,0,
-            0,0,0, 0,0, 0,
-            0,0,0,0, 0,0,0,0,
-            0,0,0,0,
-            0,0,0, 0,0,
-            0,0, 0,0,
-            0,0, 0,0,
-            0,
-            0,0,0,0, 0,0,
-            0,0, 0,0,
-            0,0, 0,0,0,
-            0,0,0, 0,0,
-            0,
-            0,0,0,0, 0,0,0,0,
-            0,
-            0,0,0, 0,0,0,
-            0,0,0,
-            NOW()
-        )
-    ");
-    $tenantAccess->execute([$tenant_user_id]);
+    // Locked farm account (IS_ACTIVE = 0, "New User", no permissions) until the owner approves
+    $tenant_user_id = ensureTenantUser($farmConn, [
+        'full_name' => $full_name,
+        'email'     => $email,
+        'password'  => $hashed,
+        'phone_no'  => $phone_no,
+    ], 1, false, false);
 
 } catch (Exception $e) {
     if ($tenant_user_id) {

@@ -8,7 +8,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('animals_livestock_analytics');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
@@ -236,7 +235,7 @@ try {
             <h1>Livestock <span>Analytics</span></h1>
             <p>Comprehensive overview of population health, demographics, and intake trends.</p>
         </div>
-        <a href="animal_list.php" class="btn-view"><i class="fa-solid fa-list-ul"></i> View Master List</a>
+        <a href="animal_report.php" class="btn-view"><i class="fa-solid fa-list-ul"></i> View Master List</a>
     </header>
 
     <div class="kpi-grid">
@@ -245,7 +244,7 @@ try {
                 <div class="kpi-title">Active Herd</div>
                 <div class="kpi-icon"><i class="fa-solid fa-hippo"></i></div>
             </div>
-            <div class="kpi-value"><?= number_format($kpi['active_count']) ?></div>
+            <div class="kpi-value"><?= number_format((float)$kpi['active_count']) ?></div>
             <div class="kpi-sub">Currently on farm</div>
         </div>
 
@@ -254,7 +253,7 @@ try {
                 <div class="kpi-title">Total Sold</div>
                 <div class="kpi-icon"><i class="fa-solid fa-hand-holding-dollar"></i></div>
             </div>
-            <div class="kpi-value"><?= number_format($kpi['sold_count']) ?></div>
+            <div class="kpi-value"><?= number_format((float)$kpi['sold_count']) ?></div>
             <div class="kpi-sub">Lifetime sales</div>
         </div>
 
@@ -263,7 +262,7 @@ try {
                 <div class="kpi-title">Deceased</div>
                 <div class="kpi-icon"><i class="fa-solid fa-skull"></i></div>
             </div>
-            <div class="kpi-value"><?= number_format($kpi['deceased_count']) ?></div>
+            <div class="kpi-value"><?= number_format((float)$kpi['deceased_count']) ?></div>
             <div class="kpi-sub">Mortality Rate: <?= number_format($mortality_rate, 1) ?>%</div>
         </div>
 
@@ -272,7 +271,7 @@ try {
                 <div class="kpi-title">Sick / Quarantine</div>
                 <div class="kpi-icon"><i class="fa-solid fa-triangle-exclamation"></i></div>
             </div>
-            <div class="kpi-value"><?= number_format($kpi['sick_count']) ?></div>
+            <div class="kpi-value"><?= number_format((float)$kpi['sick_count']) ?></div>
             <div class="kpi-sub">Needs Attention</div>
         </div>
     </div>

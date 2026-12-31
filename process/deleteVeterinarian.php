@@ -1,10 +1,12 @@
 <?php
 // ../process/deleteVeterinarian.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['veterinary']);
 include '../security/checkRole.php';
 
 checkRole(3); // Admin
@@ -39,7 +41,7 @@ try {
 
     // 1. Fetch Details Before Delete (For Log)
     // MySQL supports FOR UPDATE to lock rows inside a transaction
-    $sqlFetch = "SELECT FULL_NAME FROM VETERINARIANS WHERE VET_ID = :id FOR UPDATE";
+    $sqlFetch = "SELECT FULL_NAME FROM veterinarians WHERE VET_ID = :id FOR UPDATE";
     $fetch_stmt = $conn->prepare($sqlFetch);
     $fetch_stmt->execute([':id' => $vet_id]);
     
@@ -54,7 +56,7 @@ try {
     $vet_name = $row['FULL_NAME'];
 
     // 2. Delete Record
-    $sqlDelete = "DELETE FROM VETERINARIANS WHERE VET_ID = :id";
+    $sqlDelete = "DELETE FROM veterinarians WHERE VET_ID = :id";
     $del_stmt = $conn->prepare($sqlDelete);
     
     // Execute Delete
@@ -65,7 +67,7 @@ try {
 
     // 3. Log Audit
     $logDetails = "Deleted Veterinarian: $vet_name (ID: $vet_id)";
-    $sqlLog = "INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    $sqlLog = "INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                VALUES (:user_id, :username, 'DELETE_VET', 'VETERINARIANS', :details, :ip)";
     
     $log_stmt = $conn->prepare($sqlLog);

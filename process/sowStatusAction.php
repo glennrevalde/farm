@@ -1,7 +1,9 @@
 <?php
 // process/sowStatusAction.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['sow_status']);
 
 // --- AUDIT LOG CONTEXT ---
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : 1;
@@ -53,12 +55,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // =========================================================
         if ($action_type === 'undo') {
 
-            // BUG FIX 1: Original query fetched by STATUS_ID < current, which relies on
-            // auto-increment ordering only and breaks when IDs are non-sequential or
-            // when a status was re-inserted (e.g. after a previous undo).
-            // FIX: Fetch the currently active status first.
             $stmt = $conn->prepare("
-                SELECT STATUS_ID, STATUS_NAME 
+                SELECT STATUS_ID, STATUS_NAME, STATUS_START_DATE
                 FROM sow_status_history 
                 WHERE ANIMAL_ID = ? AND IS_ACTIVE = 1
             ");
@@ -69,24 +67,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception("No active status found to undo.");
             }
 
-            // BUG FIX 2: The previous query used STATUS_ID < current, which fails if
-            // records were inserted out of order or re-activated. We now order by
-            // STATUS_START_DATE DESC + STATUS_ID DESC to find the true prior record,
-            // excluding the current active one.
+            // Fetch previous record using exact chronological END_DATE matching
             $stmtPrev = $conn->prepare("
                 SELECT STATUS_ID, STATUS_NAME 
                 FROM sow_status_history 
                 WHERE ANIMAL_ID = ? 
                   AND STATUS_ID != ?
                   AND IS_ACTIVE = 0
-                ORDER BY STATUS_START_DATE DESC, STATUS_ID DESC 
+                  AND STATUS_END_DATE = ?
+                ORDER BY STATUS_ID DESC 
                 LIMIT 1
             ");
-            $stmtPrev->execute([$animal_id, $currentStatusRow['STATUS_ID']]);
+            $stmtPrev->execute([$animal_id, $currentStatusRow['STATUS_ID'], $currentStatusRow['STATUS_START_DATE']]);
             $prevStatusRow = $stmtPrev->fetch(PDO::FETCH_ASSOC);
 
+            // FALLBACK: For legacy records where END_DATE wasn't strictly stamped.
+            // Order by STATUS_START_DATE DESC so we always get the chronologically
+            // previous record, NOT an older-cycle DRY that may have a higher STATUS_ID.
             if (!$prevStatusRow) {
-                throw new Exception("No previous status found to revert to. This is the first status entry.");
+                $stmtPrevFallback = $conn->prepare("
+                    SELECT STATUS_ID, STATUS_NAME 
+                    FROM sow_status_history 
+                    WHERE ANIMAL_ID = ? 
+                      AND STATUS_ID < ?
+                      AND IS_ACTIVE = 0
+                      AND STATUS_START_DATE <= ?
+                    ORDER BY STATUS_START_DATE DESC, STATUS_ID DESC 
+                    LIMIT 1
+                ");
+                $stmtPrevFallback->execute([
+                    $animal_id,
+                    $currentStatusRow['STATUS_ID'],
+                    $currentStatusRow['STATUS_START_DATE']
+                ]);
+                $prevStatusRow = $stmtPrevFallback->fetch(PDO::FETCH_ASSOC);
+                
+                if (!$prevStatusRow) {
+                    throw new Exception("No previous status found to revert to. This is the first status entry.");
+                }
             }
 
             // Close the current active status, stamping it with the undo action date
@@ -97,15 +115,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ");
             $stmtClose->execute([$action_date, $currentStatusRow['STATUS_ID']]);
 
-            // BUG FIX 3: Original cancel query used IS_ACTIVE = 1, but after a previous
-            // forward action the service record was already closed (IS_ACTIVE = 0).
-            // We now target the most recent service record for this animal regardless
-            // of IS_ACTIVE, so an undo correctly cancels it.
+            // ADDITIONAL FIX: If we are undoing a BIRTHING, nullify its parity
+            // so it doesn't inflate MAX(PARITY) calculations if they transition to Birthing again.
+            if ($currentStatusRow['STATUS_NAME'] === 'BIRTHING') {
+                $stmtClearParity = $conn->prepare("UPDATE sow_status_history SET PARITY = NULL WHERE STATUS_ID = ?");
+                $stmtClearParity->execute([$currentStatusRow['STATUS_ID']]);
+            }
+
+            // Target the most recent service record for this animal regardless of IS_ACTIVE
+            // (skipping records already cancelled by an earlier undo)
             if (strpos($currentStatusRow['STATUS_NAME'], 'SERVICE') !== false) {
                 $stmtCancel = $conn->prepare("
                     UPDATE sow_service_history 
                     SET IS_ACTIVE = 0, IS_CANCELLED = 1, SERVICE_END_DATE = ? 
                     WHERE ANIMAL_ID = ? 
+                      AND (IS_CANCELLED = 0 OR IS_CANCELLED IS NULL)
                     ORDER BY SERVICE_ID DESC 
                     LIMIT 1
                 ");
@@ -120,14 +144,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ");
             $stmtReactivate->execute([$prevStatusRow['STATUS_ID']]);
 
-            // BUG FIX 4: Original query to reactivate previous service used a compound
-            // WHERE (IS_CANCELLED = 0) after previously setting IS_CANCELLED = 1 in the
-            // same request, so it could never match the record it needed.
-            // FIX: Find the most recent service record that belongs to this status
-            // specifically, matching the service number from the status name, and
-            // reactivate it regardless of IS_CANCELLED value.
+            // Reactivate related service history if reverting back to a service stage
             if (strpos($prevStatusRow['STATUS_NAME'], 'SERVICE') !== false) {
-                // Extract service number from status name (e.g. "SERVICE 2" → 2)
                 $prevServiceNum = (int) filter_var($prevStatusRow['STATUS_NAME'], FILTER_SANITIZE_NUMBER_INT);
 
                 $stmtReactivateServ = $conn->prepare("
@@ -160,10 +178,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $new_status = 'SERVICE 1';
 
             } elseif ($action_type === 'repeat_service') {
-                // BUG FIX 5: Original used == instead of === for action_type comparison
-                // inside elseif chains, causing potential loose-type matches.
-                // Also added SERVICE 5 guard — original allowed repeat_service on SERVICE 5
-                // which would produce an invalid "SERVICE 6". Now throws an error instead.
                 $serviceMap = [
                     'SERVICE 1' => 'SERVICE 2',
                     'SERVICE 2' => 'SERVICE 3',
@@ -198,10 +212,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $parity = null;
 
             if ($new_status === 'BIRTHING') {
-                if (!empty($_POST['parity'])) {
+                if (isset($_POST['parity']) && $_POST['parity'] !== '') {
                     $parity = (int) $_POST['parity'];
                     if ($parity < 1) {
-                        throw new Exception("Parity must be a positive integer.");
+                        throw new Exception("Parity must be a positive integer (1 or greater).");
                     }
                 } else {
                     // Auto-calculate: highest existing birthing parity + 1
@@ -223,18 +237,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ");
                 $stmtCheck->execute([$animal_id, $parity]);
                 if ($stmtCheck->fetchColumn() > 0) {
-                    // Return as JSON error so the front-end toast picks it up
                     echo json_encode(['error' => "Parity $parity has already been recorded for this sow. Duplicate parities are not allowed."]);
                     $conn->rollBack();
                     exit;
                 }
 
             } else {
-                // For all other states (Dry, Service, Pregnant, Abortion),
-                // inherit the most recent parity without incrementing.
-                // BUG FIX 6: The original ORDER BY only used STATUS_START_DATE DESC.
-                // If two rows share the same timestamp the wrong parity could be returned.
-                // Added STATUS_ID DESC as a tiebreaker.
                 $stmtCurrP = $conn->prepare("
                     SELECT PARITY 
                     FROM sow_status_history 
@@ -273,9 +281,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             // 4. If new status is a SERVICE, record details in sow_service_history
             if (strpos($new_status, 'SERVICE') !== false) {
-                // BUG FIX 7: FILTER_SANITIZE_NUMBER_INT strips non-digit chars but keeps
-                // the sign (+/-). For "SERVICE 2" it returns "2" which is fine, but wrapping
-                // with (int) cast is safer and more explicit.
                 $service_num = (int) filter_var($new_status, FILTER_SANITIZE_NUMBER_INT);
 
                 $stmtServNew = $conn->prepare("
@@ -297,8 +302,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $audit_details = "Updated Sow $tag_no status: '$current_status' -> '$new_status' on $action_date. Parity: " . ($parity ?? 'N/A') . ". Action: $action_type";
 
         } else {
-            // BUG FIX 8: Original had no else branch — an unrecognised action_type would
-            // silently commit an empty transaction with no audit log and return success.
             throw new Exception("Unknown action_type: " . htmlspecialchars($action_type));
         }
 

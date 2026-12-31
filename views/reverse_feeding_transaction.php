@@ -5,12 +5,13 @@ ini_set('display_errors', 0);
 $page = "transactions"; 
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireSuperAdmin();
 include '../security/checkAccess.php';
 
 // IMPORTANT: Ensure only Admins or specific roles can access this page
 // checkAccess('admin_access'); 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 $batches = [];
 $message = "";
@@ -22,12 +23,12 @@ try {
     $sql = "SELECT 
                 ft.BATCH_ID,
                 MAX(ft.TRANSACTION_DATE) as TRANSACTION_DATE,
-                MAX(f.FEED_NAME) as FEED_NAME,
+                COALESCE(GROUP_CONCAT(DISTINCT f.name ORDER BY f.name SEPARATOR ', '), 'Item no longer listed') as FEED_NAME,
                 COUNT(ft.ANIMAL_ID) as animal_count,
                 SUM(ft.QUANTITY_KG) as total_kg,
                 MAX(ft.REMARKS) as remarks
             FROM feed_transactions ft
-            LEFT JOIN feeds f ON ft.FEED_ID = f.FEED_ID
+            LEFT JOIN items f ON f.id = ft.FEED_ID
             GROUP BY ft.BATCH_ID
             ORDER BY MAX(ft.TRANSACTION_DATE) DESC, ft.BATCH_ID DESC 
             LIMIT 100"; // Reasonable limit to prevent massive payload

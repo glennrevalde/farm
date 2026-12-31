@@ -2,6 +2,9 @@
 // views/animal_sow_status.php
 $page = "farm";
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['sow_status']);
+include_once '../functions/getUsersLocation.php';
 
 // =========================================================
 // AJAX HANDLERS FOR BOAR SELECTION
@@ -19,12 +22,13 @@ if (isset($_GET['action'])) {
                        (SELECT GROUP_CONCAT(TAG_NO SEPARATOR ', ') 
                         FROM animal_records a2 
                         WHERE a2.PEN_ID = p.PEN_ID AND a2.SEX = 'M' AND a2.IS_ACTIVE = 1 AND a2.CURRENT_STATUS != 'Sold') as BOAR_LIST
-                FROM PENS p
+                FROM pens p
                 JOIN animal_records a ON p.PEN_ID = a.PEN_ID
                 WHERE p.BUILDING_ID = ? AND a.SEX = 'M' AND a.IS_ACTIVE = 1 AND a.CURRENT_STATUS != 'Sold'
+                  AND (? = 1000 OR a.LOCATION_ID = ?)
                 ORDER BY p.PEN_NAME ASC
             ");
-            $stmt->execute([$_GET['bld_id']]);
+            $stmt->execute([(int)$_GET['bld_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
@@ -35,9 +39,10 @@ if (isset($_GET['action'])) {
                 SELECT ANIMAL_ID, TAG_NO 
                 FROM animal_records 
                 WHERE PEN_ID = ? AND SEX = 'M' AND IS_ACTIVE = 1 AND CURRENT_STATUS != 'Sold'
+                  AND (? = 1000 OR LOCATION_ID = ?)
                 ORDER BY TAG_NO ASC
             ");
-            $stmt->execute([$_GET['pen_id']]);
+            $stmt->execute([(int)$_GET['pen_id'], (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
             echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
             exit;
         }
@@ -51,7 +56,6 @@ if (isset($_GET['action'])) {
 include '../security/checkAccess.php';
 checkAccess('sow_status');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // --- 1. INITIALIZE VARIABLES ---
 $locations = [];
@@ -67,9 +71,12 @@ $expected_farrowing_date = null;
 $expected_weaning_date = null;
 $expected_pregnancy_date = null;
 
-$location_id = $_GET['location_id'] ?? '';
-$building_id = $_GET['building_id'] ?? '';
-$selected_animal_id = $_GET['animal_id'] ?? '';
+$location_id = (isset($_GET['location_id']) && $_GET['location_id'] !== '') ? (int)$_GET['location_id'] : '';
+$building_id = (isset($_GET['building_id']) && $_GET['building_id'] !== '') ? (int)$_GET['building_id'] : '';
+$selected_animal_id = (isset($_GET['animal_id']) && $_GET['animal_id'] !== '') ? (int)$_GET['animal_id'] : '';
+if ($USER_LOCATION_ != 1000) {
+    $location_id = (int)$USER_LOCATION_;
+}
 
 try {
     // --- 2. FETCH DROPDOWNS ---
@@ -82,9 +89,10 @@ try {
                   AND (ac.STAGE_NAME LIKE '%Sow%' OR ac.STAGE_NAME LIKE '%Gilt%')
                ) as SOW_COUNT 
         FROM locations l 
+        WHERE (? = 1000 OR l.LOCATION_ID = ?)
         ORDER BY l.LOCATION_NAME
     ");
-    $stmt->execute();
+    $stmt->execute([(int)$USER_LOCATION_, (int)$USER_LOCATION_]);
     $locations = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     if ($location_id) {
@@ -130,17 +138,18 @@ try {
             WHERE ar.BUILDING_ID = ? 
               AND ar.IS_ACTIVE = 1 
               AND (ac.STAGE_NAME LIKE '%Sow%' OR ac.STAGE_NAME LIKE '%Gilt%') 
+              AND (? = 1000 OR ar.LOCATION_ID = ?)
             ORDER BY ar.TAG_NO ASC
         ";
         $stmt = $conn->prepare($sql);
-        $stmt->execute([$building_id]);
+        $stmt->execute([$building_id, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         $sow_list = $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
     // --- 4. FETCH SELECTED SOW DETAILS ---
     if ($selected_animal_id) {
-        $stmt = $conn->prepare("SELECT * FROM animal_records WHERE ANIMAL_ID = ?");
-        $stmt->execute([$selected_animal_id]);
+        $stmt = $conn->prepare("SELECT * FROM animal_records WHERE ANIMAL_ID = ? AND (? = 1000 OR LOCATION_ID = ?)");
+        $stmt->execute([$selected_animal_id, (int)$USER_LOCATION_, (int)$USER_LOCATION_]);
         $selected_sow_data = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($selected_sow_data) {
@@ -593,7 +602,7 @@ try {
                             }
                         ?>
                         <tr class="<?php echo $isActive ? 'active-row' : ''; ?>">
-                            <td><div class="tag-no"><?php echo $row['TAG_NO']; ?></div></td>
+                            <td><div class="tag-no"><?php echo htmlspecialchars($row['TAG_NO']); ?></div></td>
                             <td><div class="stage-name"><?php echo $row['STAGE_NAME']; ?></div></td>
                             <td><span class="status-badge <?php echo $badgeClass; ?>"><?php echo $status; ?></span></td>
                             
@@ -633,7 +642,7 @@ try {
             
             <div class="status-card">
                 <div class="lbl">Tag Number</div>
-                <h3><?php echo $selected_sow_data['TAG_NO']; ?></h3>
+                <h3><?php echo htmlspecialchars($selected_sow_data['TAG_NO']); ?></h3>
                 
                 <div class="lbl" style="margin-top: 1.5rem;">Current Cycle Status</div>
                 <div class="current-status-large"><?php echo $current_status; ?></div>
@@ -685,7 +694,7 @@ try {
                                 <?php if($h['SERVICE_TYPE']): ?>
                                     <div class="tl-meta">
                                         <i class="fa-solid fa-syringe"></i> <?php echo $h['SERVICE_TYPE']; ?> 
-                                        <?php echo $h['BOAR_TAG'] ? '&nbsp;|&nbsp;<i class="fa-solid fa-mars"></i> Boar: '.$h['BOAR_TAG'] : ''; ?>
+                                        <?php echo $h['BOAR_TAG'] ? '&nbsp;|&nbsp;<i class="fa-solid fa-mars"></i> Boar: '.htmlspecialchars($h['BOAR_TAG']) : ''; ?>
                                     </div>
                                 <?php endif; ?>
                                 
@@ -736,13 +745,13 @@ try {
                             <input type="radio" name="service_type" value="Natural" checked> Natural
                         </label>
                         <label class="radio-label">
-                            <input type="radio" name="service_type" value="Artificial"> AI
+                            <input type="radio" name="service_type" value="Artificial"> Artificial Insemination
                         </label>
                     </div>
                 </div>
 
                 <div class="form-group" style="margin-top: 1.5rem;">
-                    <label class="form-label">Locate Boar (Optional if AI)</label>
+                    <label class="form-label">Locate Boar (Optional if Artificial Insemination)</label>
                     <div style="display: flex; gap: 10px; margin-bottom: 10px;">
                         <select id="boarBld" class="form-select" onchange="loadBoarPens()">
                             <option value="">-- Building --</option>
@@ -988,6 +997,7 @@ try {
     }
 
     // Prevents the browser from holding onto the POST request on Refresh (F5)
+    // Prevents the browser from holding onto the POST request on Refresh (F5)
     async function submitModalForm(e, form) {
         e.preventDefault();
         
@@ -1007,6 +1017,13 @@ try {
         const formData = new FormData(form);
         const data = new URLSearchParams(formData);
         
+        // --- BUG FIX: Bypass Safari/Chromium ignoring hidden number inputs ---
+        const parityInput = form.querySelector('[name="parity"]');
+        if (parityInput && parityInput.value.trim() !== '') {
+            data.set('parity', parityInput.value.trim()); // Overwrites the empty string
+        }
+        // ---------------------------------------------------------------------
+
         // Re-disable them
         disabledElements.forEach(el => el.disabled = true);
 
@@ -1020,8 +1037,8 @@ try {
             const text = await res.text();
             try {
                 const jsonResp = JSON.parse(text);
-                if (jsonResp.error) {
-                    showToast(jsonResp.error, "error");
+                if (jsonResp.error || jsonResp.success === false) {
+                    showToast(jsonResp.error || jsonResp.message, "error");
                     if (btn) {
                         btn.innerHTML = originalText;
                         btn.disabled = false;
@@ -1045,7 +1062,6 @@ try {
             }
         }
     }
-
     function showToast(msg, type = 'success') {
         const container = document.getElementById('toastContainer');
         const t = document.createElement('div');

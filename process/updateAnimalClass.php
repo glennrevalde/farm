@@ -1,8 +1,10 @@
 <?php
 // process/update_animal_class.php
-session_start();
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_class']);
 
 /**
  * Force Re-classification of ALL active animals.
@@ -58,16 +60,26 @@ try {
     if ($min_days >= $max_days) { throw new Exception("Min days must be less than Max days."); }
 
     // --- SERVER SIDE OVERLAP CHECK ---
+    // Ranges only clash when the sexes can collide (e.g. Boar 'M' and Sow 'F' may share a range)
+    $sexStmt = $conn->prepare("SELECT REQUIRED_SEX FROM animal_classifications WHERE CLASS_ID = ?");
+    $sexStmt->execute([$class_id]);
+    $class_sex = $sexStmt->fetchColumn();
+
     $checkSql = "SELECT STAGE_NAME, MIN_DAYS, MAX_DAYS FROM animal_classifications 
                  WHERE CLASS_ID != :id 
                  AND (:new_min <= MAX_DAYS AND :new_max >= MIN_DAYS)";
-                 
-    $checkStmt = $conn->prepare($checkSql);
-    $checkStmt->execute([
+    $checkParams = [
         ':id' => $class_id,
         ':new_min' => $min_days,
         ':new_max' => $max_days
-    ]);
+    ];
+    if ($class_sex !== false && $class_sex !== null && $class_sex !== '') {
+        $checkSql .= " AND (REQUIRED_SEX IS NULL OR REQUIRED_SEX = :req_sex)";
+        $checkParams[':req_sex'] = $class_sex;
+    }
+
+    $checkStmt = $conn->prepare($checkSql);
+    $checkStmt->execute($checkParams);
     
     $conflict = $checkStmt->fetch(PDO::FETCH_ASSOC);
     if ($conflict) {
@@ -87,7 +99,7 @@ try {
     $user_id = $_SESSION['user']['USER_ID'] ?? null;
     $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
     $log = "Updated Class Rules (ID: $class_id). New Range: $min_days-$max_days. System re-classified.";
-    $audit = $conn->prepare("INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, 'UPDATE_CLASS', 'ANIMAL_CLASSIFICATIONS', ?, ?)");
+    $audit = $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) VALUES (?, ?, 'UPDATE_CLASS', 'ANIMAL_CLASSIFICATIONS', ?, ?)");
     $audit->execute([$user_id, $username, $log, $_SERVER['REMOTE_ADDR']]);
 
     $conn->commit();

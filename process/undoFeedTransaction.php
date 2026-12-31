@@ -1,57 +1,63 @@
 <?php
 // process/undoFeedTransaction.php
-session_start();
+//
+// "Undo last feeding": removes the latest feeding (the whole batch it belongs to, or one record without a
+// batch) at the user's location (all locations for a user who is not restricted to one). The feed goes back into
+// the accounting inventory and the cost comes off the animals' book values. Undoing an older record by its id
+// (ft_id) is a reversal, kept for the farm's Super Admins like the batch reversal page.
+if (session_status() === PHP_SESSION_NONE) session_start();
 header('Content-Type: application/json');
 require_once '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+require_once __DIR__ . '/../config/FarmBooks.php';
+requireAccess(['feeding']);
+require_once __DIR__ . '/../functions/getUsersLocation.php';
 
-// Get User Info for Audit Log
 $user_id = $_SESSION['user']['USER_ID'] ?? null;
 $username = $_SESSION['user']['FULL_NAME'] ?? 'System';
-$ip = $_SERVER['REMOTE_ADDR'];
+$ip = $_SERVER['REMOTE_ADDR'] ?? '';
 
-// Ensure it's a POST request
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') { 
-    echo json_encode(['success' => false, 'message' => 'Invalid Request Method']); 
-    exit; 
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    echo json_encode(['success' => false, 'message' => 'Invalid Request Method']);
+    exit;
 }
 
 try {
     $conn->beginTransaction();
-    
-    // Check if the action is "undo_last" (triggered by the global button)
-    $action = $_POST['action'] ?? null;
-    
-    // Specific ID (optional, if we ever add per-row undo back)
-    $ft_id = $_POST['ft_id'] ?? null;
 
+    $action = $_POST['action'] ?? null;
+    $ft_id = (int)($_POST['ft_id'] ?? 0);
     $target_batch_id = null;
     $target_single_id = null;
 
-    // --- 1. DETERMINE WHAT TO UNDO ---
-    
+    // 1. What to undo
     if ($action === 'undo_last') {
-        // Find the absolute last created transaction based on ID
-        $stmt = $conn->query("SELECT FT_ID, BATCH_ID FROM FEED_TRANSACTIONS ORDER BY FT_ID DESC LIMIT 1");
-        $latest = $stmt->fetch(PDO::FETCH_ASSOC);
-
+        $loc = (int)($USER_LOCATION_ ?? 0);
+        if ($loc !== 1000) {
+            // a user restricted to one location undoes the latest feeding there (none assigned: nothing to undo)
+            $st = $conn->prepare("SELECT ft.FT_ID, ft.BATCH_ID FROM feed_transactions ft
+                                    LEFT JOIN animal_records a ON a.ANIMAL_ID = ft.ANIMAL_ID
+                                   WHERE COALESCE(ft.LOCATION_ID, a.LOCATION_ID) = ? ORDER BY ft.FT_ID DESC LIMIT 1");
+            $st->execute([$loc]);
+            $latest = $st->fetch(PDO::FETCH_ASSOC);
+        } else {
+            $latest = $conn->query("SELECT FT_ID, BATCH_ID FROM feed_transactions ORDER BY FT_ID DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        }
         if (!$latest) {
             throw new Exception("No feeding records found to undo.");
         }
-
-        // If the latest record has a batch ID, we target the whole batch
         if (!empty($latest['BATCH_ID'])) {
             $target_batch_id = $latest['BATCH_ID'];
         } else {
-            // Otherwise, it's a single record
-            $target_single_id = $latest['FT_ID'];
+            $target_single_id = (int)$latest['FT_ID'];
         }
-
-    } elseif (!empty($ft_id)) {
-        // Undo specific ID logic
-        $stmt = $conn->prepare("SELECT BATCH_ID FROM FEED_TRANSACTIONS WHERE FT_ID = ?");
+    } elseif ($ft_id) {
+        if ((int)($_SESSION['user']['USER_TYPE'] ?? 0) !== 4) {
+            throw new Exception('Only a farm Super Admin can undo an earlier feeding. Use Undo Last Feeding, or ask a Super Admin to reverse the batch.');
+        }
+        $stmt = $conn->prepare("SELECT BATCH_ID FROM feed_transactions WHERE FT_ID = ?");
         $stmt->execute([$ft_id]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
-
         if ($row && !empty($row['BATCH_ID'])) {
             $target_batch_id = $row['BATCH_ID'];
         } else {
@@ -61,94 +67,64 @@ try {
         throw new Exception("Invalid parameters.");
     }
 
-    // --- 2. EXECUTE THE UNDO ---
-
-    $total_qty_restored = 0;
-    $audit_msg = "";
-    $feed_id = null;
-
+    // 2. Lock the records
     if ($target_batch_id) {
-        // --- BULK UNDO ---
-        
-        // A. Sum up totals for this batch (grouped by Feed ID to be safe)
-        $sumSql = "SELECT SUM(QUANTITY_KG) as total_qty, SUM(TRANSACTION_COST) as total_cost, FEED_ID, COUNT(*) as count 
-                   FROM FEED_TRANSACTIONS WHERE BATCH_ID = ? GROUP BY FEED_ID";
-        $sumStmt = $conn->prepare($sumSql);
-        $sumStmt->execute([$target_batch_id]);
-        $batchStats = $sumStmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$batchStats) throw new Exception("Batch data corrupt or not found.");
-
-        $total_qty_restored = $batchStats['total_qty'];
-        $total_cost = $batchStats['total_cost'];
-        $feed_id = $batchStats['FEED_ID'];
-        $record_count = $batchStats['count'];
-
-        // Get Feed Name for log
-        $feedName = $conn->query("SELECT FEED_NAME FROM FEEDS WHERE FEED_ID = $feed_id")->fetchColumn();
-
-        // B. Restore Stock
-        $upd = $conn->prepare("UPDATE FEEDS 
-                               SET TOTAL_WEIGHT_KG = TOTAL_WEIGHT_KG + ?, 
-                                   TOTAL_COST = TOTAL_COST + ?, 
-                                   DATE_UPDATED = NOW() 
-                               WHERE FEED_ID = ?");
-        $upd->execute([$total_qty_restored, $total_cost, $feed_id]);
-
-        // C. Delete All Records in Batch
-        $del = $conn->prepare("DELETE FROM FEED_TRANSACTIONS WHERE BATCH_ID = ?");
-        $del->execute([$target_batch_id]);
-
-        $audit_msg = "Undid Last Bulk Feed (Batch: $target_batch_id). Restored $total_qty_restored kg of $feedName (Removed $record_count records).";
-
+        $stmt = $conn->prepare("SELECT * FROM feed_transactions WHERE BATCH_ID = ? FOR UPDATE");
+        $stmt->execute([$target_batch_id]);
     } else {
-        // --- SINGLE ROW UNDO ---
-
-        // A. Get Details
-        $stmt = $conn->prepare("SELECT * FROM FEED_TRANSACTIONS WHERE FT_ID = ?");
+        $stmt = $conn->prepare("SELECT * FROM feed_transactions WHERE FT_ID = ? FOR UPDATE");
         $stmt->execute([$target_single_id]);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    }
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!$rows) {
+        throw new Exception("Transaction record not found.");
+    }
+    $total_qty_restored = array_sum(array_map(fn($r) => (float)$r['QUANTITY_KG'], $rows));
 
-        if (!$row) throw new Exception("Transaction record not found.");
-
-        $total_qty_restored = $row['QUANTITY_KG'];
-        $cost = $row['TRANSACTION_COST'];
-        $feed_id = $row['FEED_ID'];
-
-        // Get Feed & Tag Name
-        $feedName = $conn->query("SELECT FEED_NAME FROM FEEDS WHERE FEED_ID = $feed_id")->fetchColumn();
-        $tagName = $conn->query("SELECT TAG_NO FROM ANIMAL_RECORDS WHERE ANIMAL_ID = {$row['ANIMAL_ID']}")->fetchColumn();
-
-        // B. Restore Stock
-        $upd = $conn->prepare("UPDATE FEEDS 
-                               SET TOTAL_WEIGHT_KG = TOTAL_WEIGHT_KG + ?, 
-                                   TOTAL_COST = TOTAL_COST + ?, 
-                                   DATE_UPDATED = NOW() 
-                               WHERE FEED_ID = ?");
-        $upd->execute([$total_qty_restored, $cost, $feed_id]);
-
-        // C. Delete Record
-        $del = $conn->prepare("DELETE FROM FEED_TRANSACTIONS WHERE FT_ID = ?");
-        $del->execute([$target_single_id]);
-
-        $audit_msg = "Undid Feed Transaction (ID: $target_single_id) for Tag $tagName. Restored $total_qty_restored kg of $feedName.";
+    // 3. Remove the feeding cost booked on each animal, then the records
+    $delOp = $conn->prepare("DELETE FROM operational_cost
+                             WHERE animal_id = ? AND datetime_created = ? AND operation_cost = ? AND description LIKE 'Feed:%'
+                             ORDER BY op_cost_id DESC LIMIT 1");
+    foreach ($rows as $r) {
+        if ((float)$r['TRANSACTION_COST'] > 0) {
+            $delOp->execute([$r['ANIMAL_ID'], $r['TRANSACTION_DATE'], $r['TRANSACTION_COST']]);
+        }
+    }
+    if ($target_batch_id) {
+        $conn->prepare("DELETE FROM feed_transactions WHERE BATCH_ID = ?")->execute([$target_batch_id]);
+    } else {
+        $conn->prepare("DELETE FROM feed_transactions WHERE FT_ID = ?")->execute([$target_single_id]);
     }
 
-    // --- 3. AUDIT LOG ---
-    $audit = $conn->prepare("INSERT INTO AUDIT_LOGS (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
+    // 4. Feed back into stock in the books; the animals' book values follow
+    $ref = $target_batch_id ?: ('FT-' . $target_single_id);
+    $res = farm_reverse_usage($conn, 'feed', $rows, "Feeding undone ($ref)", $ref);
+
+    $audit_msg = $target_batch_id
+        ? "Undid Last Bulk Feed (Batch: $target_batch_id). Restored " . farm_qty($total_qty_restored, 'kg') . " (Removed " . count($rows) . " records)."
+        : "Undid Feed Transaction (ID: $target_single_id). Restored " . farm_qty($total_qty_restored, 'kg') . ".";
+    if ($res['txns']) {
+        $audit_msg .= ' Books: ' . implode(', ', array_map([FarmBooks::class, 'txnNo'], $res['txns'])) . '.';
+    }
+    $audit = $conn->prepare("INSERT INTO audit_logs (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS)
                              VALUES (?, ?, 'UNDO_FEED', 'FEED_TRANSACTIONS', ?, ?)");
     $audit->execute([$user_id, $username, $audit_msg, $ip]);
 
     $conn->commit();
+    $res = null;    // committed: nothing to undo in the books
     echo json_encode([
-        'success' => true, 
-        'message' => "  Undo Successful. $total_qty_restored kg restored to inventory."
+        'success' => true,
+        'message' => "Undo Successful. " . farm_qty($total_qty_restored, 'kg') . " restored to inventory."
     ]);
 
-} catch (Exception $e) {
-    if($conn->inTransaction()) {
+} catch (Throwable $e) {
+    // the farm side did not save: the stock put back in the books comes out again
+    farm_undo_reversal($res ?? null, $e->getMessage());
+    if ($conn->inTransaction()) {
         $conn->rollBack();
     }
-    echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    if ($e instanceof PDOException) {
+        error_log('[FarmSystem] undoFeedTransaction: ' . $e->getMessage());
+    }
+    echo json_encode(['success' => false, 'message' => $e instanceof PDOException ? 'A database error occurred.' : $e->getMessage()]);
 }
-?>

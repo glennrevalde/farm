@@ -1,9 +1,11 @@
 <?php
-session_start(); // 1. Start Session
+if (session_status() === PHP_SESSION_NONE) session_start(); // 1. Start Session
 error_reporting(0);
 ini_set('display_errors', 0);
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireAccess(['animal_type']);
 
 // Get User Info
 $user_id = !empty($_SESSION['user']['USER_ID']) ? $_SESSION['user']['USER_ID'] : null;
@@ -36,7 +38,7 @@ try {
     $conn->beginTransaction();
 
     // 1. INSERT NEW ANIMAL TYPE
-    $sqlInsert = "INSERT INTO ANIMAL_TYPE (ANIMAL_TYPE_NAME) VALUES (:animal_type_name)";
+    $sqlInsert = "INSERT INTO animal_type (ANIMAL_TYPE_NAME) VALUES (:animal_type_name)";
     $stmt = $conn->prepare($sqlInsert);
     
     // Execute Insert
@@ -54,7 +56,7 @@ try {
     // 3. INSERT AUDIT LOG
     $logDetails = "Added new Animal Type: $animal_type_name (ID: $new_id)";
     
-    $log_sql = "INSERT INTO AUDIT_LOGS 
+    $log_sql = "INSERT INTO audit_logs 
                 (USER_ID, USERNAME, ACTION_TYPE, TABLE_NAME, ACTION_DETAILS, IP_ADDRESS) 
                 VALUES 
                 (:user_id, :username, 'ADD_ANIMAL_TYPE', 'ANIMAL_TYPE', :details, :ip)";

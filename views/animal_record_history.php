@@ -6,7 +6,6 @@ include '../config/Connection.php';
 include '../security/checkAccess.php';
 checkAccess('animal_record');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 
 // --- 1. HANDLE FILTERS ---
@@ -228,9 +227,9 @@ if ($filter_loc) {
                 <label>Status</label>
                 <select name="status" class="form-select" onchange="this.form.submit()">
                     <option value="">All Statuses</option>
-                    <option value="Active" <?= $filter_status == 'Active' ? 'selected' : '' ?>>🟢 Active</option>
-                    <option value="Sold" <?= $filter_status == 'Sold' ? 'selected' : '' ?>>🟡 Sold</option>
-                    <option value="Deceased" <?= $filter_status == 'Deceased' ? 'selected' : '' ?>>🔴 Deceased / Cull</option>
+                    <option value="Active" <?= $filter_status == 'Active' ? 'selected' : '' ?>>Active</option>
+                    <option value="Sold" <?= $filter_status == 'Sold' ? 'selected' : '' ?>>Sold</option>
+                    <option value="Deceased" <?= $filter_status == 'Deceased' ? 'selected' : '' ?>>Deceased / Cull</option>
                 </select>
             </div>
 
@@ -282,8 +281,8 @@ if ($filter_loc) {
                     <tr>
                         <td><span class="tag-badge"><?= $row['TAG_NO'] ?></span></td>
                         <td>
-                            <div><?= htmlspecialchars($row['ANIMAL_TYPE_NAME']) ?></div>
-                            <div style="font-size: 0.8rem; color: #64748b;"><?= htmlspecialchars($row['BREED_NAME']) ?></div>
+                            <div><?= htmlspecialchars($row['ANIMAL_TYPE_NAME'] ?? '') ?></div>
+                            <div style="font-size: 0.8rem; color: #64748b;"><?= htmlspecialchars($row['BREED_NAME'] ?? '') ?></div>
                         </td>
                         <td><?= $row['SEX'] ?></td>
                         <td style="color: #fcd34d; font-weight: 600;">

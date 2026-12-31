@@ -3,6 +3,8 @@
 header('Content-Type: application/json');
 
 include '../config/Connection.php';
+require_once __DIR__ . '/../security/checkAccess.php';
+requireFarmMember();
 
 // Get animal type ID from query string
 $animal_type_id = isset($_GET['animal_type_id']) ? trim($_GET['animal_type_id']) : '';
@@ -24,7 +26,7 @@ try {
 
     // Query to get breeds by animal type
     $sql = "SELECT BREED_ID, BREED_NAME 
-            FROM Breeds 
+            FROM breeds 
             WHERE ANIMAL_TYPE_ID = :animal_type_id 
             ORDER BY BREED_NAME ASC";
     

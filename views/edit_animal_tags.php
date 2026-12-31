@@ -9,7 +9,6 @@ include '../security/checkAccess.php';
 checkAccess('farm');
 
 include '../common/navbar.php';
-include '../common/chat_support.php';
 include '../functions/getUsersLocation.php';
 
 // --- 1. HANDLING FILTERS ---
@@ -26,14 +25,14 @@ $filter_pens      = [];
 try {
     if (!isset($conn)) { throw new Exception("Database connection failed."); }
 
-    $animal_types = $conn->query("SELECT * FROM Animal_Type ORDER BY ANIMAL_TYPE_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
+    $animal_types = $conn->query("SELECT * FROM animal_type ORDER BY ANIMAL_TYPE_NAME ASC")->fetchAll(PDO::FETCH_ASSOC);
 
     // MODIFIED: Added subquery to count active animals per location
     if ($USER_LOCATION_ != 1000) {
         $loc_stmt = $conn->prepare("
             SELECT l.*, 
-                   (SELECT COUNT(ANIMAL_ID) FROM Animal_Records ar WHERE ar.LOCATION_ID = l.LOCATION_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
-            FROM Locations l 
+                   (SELECT COUNT(ANIMAL_ID) FROM animal_records ar WHERE ar.LOCATION_ID = l.LOCATION_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
+            FROM locations l 
             WHERE l.LOCATION_ID = ? 
             ORDER BY l.LOCATION_NAME ASC
         ");
@@ -42,8 +41,8 @@ try {
     } else {
         $locations = $conn->query("
             SELECT l.*, 
-                   (SELECT COUNT(ANIMAL_ID) FROM Animal_Records ar WHERE ar.LOCATION_ID = l.LOCATION_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
-            FROM Locations l 
+                   (SELECT COUNT(ANIMAL_ID) FROM animal_records ar WHERE ar.LOCATION_ID = l.LOCATION_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
+            FROM locations l 
             ORDER BY l.LOCATION_NAME ASC
         ")->fetchAll(PDO::FETCH_ASSOC);
     }
@@ -52,8 +51,8 @@ try {
     if ($filter_loc) {
         $stmt = $conn->prepare("
             SELECT b.*, 
-                   (SELECT COUNT(ANIMAL_ID) FROM Animal_Records ar WHERE ar.BUILDING_ID = b.BUILDING_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
-            FROM Buildings b 
+                   (SELECT COUNT(ANIMAL_ID) FROM animal_records ar WHERE ar.BUILDING_ID = b.BUILDING_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
+            FROM buildings b 
             WHERE b.LOCATION_ID = ? 
             ORDER BY b.BUILDING_NAME
         ");
@@ -65,8 +64,8 @@ try {
     if ($filter_bld) {
         $stmt = $conn->prepare("
             SELECT p.*, 
-                   (SELECT COUNT(ANIMAL_ID) FROM Animal_Records ar WHERE ar.PEN_ID = p.PEN_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
-            FROM Pens p 
+                   (SELECT COUNT(ANIMAL_ID) FROM animal_records ar WHERE ar.PEN_ID = p.PEN_ID AND ar.IS_ACTIVE = 1) as ANIMAL_COUNT
+            FROM pens p 
             WHERE p.BUILDING_ID = ? 
             ORDER BY p.PEN_NAME
         ");
@@ -79,12 +78,12 @@ try {
                     a.ANIMAL_ID, a.TAG_NO, a.SEX, a.CURRENT_STATUS,
                     at.ANIMAL_TYPE_NAME, b.BREED_NAME, l.LOCATION_NAME,
                     ac.STAGE_NAME, bld.BUILDING_NAME, p.PEN_NAME
-                FROM Animal_Records a
-                LEFT JOIN Animal_Type at         ON a.ANIMAL_TYPE_ID = at.ANIMAL_TYPE_ID
-                LEFT JOIN Breeds b               ON a.BREED_ID       = b.BREED_ID
-                LEFT JOIN Locations l            ON a.LOCATION_ID    = l.LOCATION_ID
-                LEFT JOIN Buildings bld          ON a.BUILDING_ID    = bld.BUILDING_ID
-                LEFT JOIN Pens p                 ON a.PEN_ID         = p.PEN_ID
+                FROM animal_records a
+                LEFT JOIN animal_type at         ON a.ANIMAL_TYPE_ID = at.ANIMAL_TYPE_ID
+                LEFT JOIN breeds b               ON a.BREED_ID       = b.BREED_ID
+                LEFT JOIN locations l            ON a.LOCATION_ID    = l.LOCATION_ID
+                LEFT JOIN buildings bld          ON a.BUILDING_ID    = bld.BUILDING_ID
+                LEFT JOIN pens p                 ON a.PEN_ID         = p.PEN_ID
                 LEFT JOIN animal_classifications ac ON a.CLASS_ID    = ac.CLASS_ID
                 WHERE a.IS_ACTIVE = 1";
 

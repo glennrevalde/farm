@@ -1,11 +1,14 @@
 <?php
 // globalxadminzportal/updateProfile.php
-error_reporting(0);
-ini_set('display_errors', 0);
+ini_set('display_errors', '0');
 header('Content-Type: application/json');
 
 session_start();
+require_once __DIR__ . '/../config/SadminConnection.php';
+require_once __DIR__ . '/../config/FarmConnection.php';
+portal_refresh_session($conn); // signs out disabled accounts, refreshes role flags
 require_once '../config/SadminConnection.php';
+require_once '../config/FarmConnection.php';
 
 // Security check
 if (!isset($_SESSION['user_id'])) {
@@ -43,16 +46,46 @@ if ($action === 'update_info') {
             exit;
         }
 
-        // Update the database
+        $cur = $conn->prepare("SELECT email FROM users WHERE user_id = ?");
+        $cur->execute([$user_id]);
+        $old_email = (string)$cur->fetchColumn();
+
+        // Farm accounts are linked by e-mail: keep every farm database in step so the
+        // user does not lose access to their farms after changing the address.
+        $farmWarnings = [];
+        $farms = $conn->prepare("SELECT farm_id FROM assigned_farms WHERE user_id = ?");
+        $farms->execute([$user_id]);
+        foreach ($farms->fetchAll(PDO::FETCH_COLUMN) as $fid) {
+            try {
+                $fp = getFarmConnection((int)$fid);
+                if (strcasecmp($old_email, $email) !== 0) {
+                    $dup = $fp->prepare("SELECT 1 FROM users WHERE EMAIL = ? AND EMAIL <> ?");
+                    $dup->execute([$email, $old_email]);
+                    if ($dup->fetch()) {
+                        echo json_encode(['success' => false, 'message' => 'This email is already used by another account in one of your farms.']);
+                        exit;
+                    }
+                }
+                $fp->prepare("UPDATE users SET EMAIL = ?, FULL_NAME = ? WHERE EMAIL = ?")->execute([$email, $full_name, $old_email]);
+            } catch (RuntimeException $fe) {
+                $farmWarnings[] = (int)$fid; // inactive/unreachable farm: synced on next sign-in
+                error_log('[FarmSystem] profile sync skipped for farm #' . $fid . ': ' . $fe->getMessage());
+            }
+        }
+
         $stmt = $conn->prepare("UPDATE users SET full_name = ?, email = ? WHERE user_id = ?");
         $stmt->execute([$full_name, $email, $user_id]);
 
-        // Update the active session variables so the UI reflects the change immediately
         $_SESSION['full_name'] = $full_name;
-        $_SESSION['email'] = $email;
+        $_SESSION['email']     = $email;
+        if (!empty($_SESSION['user']) && strcasecmp($_SESSION['user']['EMAIL'] ?? '', $old_email) === 0) {
+            $_SESSION['user']['EMAIL']     = $email;
+            $_SESSION['user']['FULL_NAME'] = $full_name;
+        }
 
         echo json_encode(['success' => true, 'message' => 'Profile information updated successfully.']);
     } catch (Exception $e) {
+        error_log('[FarmSystem] updateProfile: ' . $e->getMessage());
         echo json_encode(['success' => false, 'message' => 'A database error occurred.']);
     }
     exit;

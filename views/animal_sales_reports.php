@@ -1,14 +1,13 @@
 <?php
 // reports/animal_sales_reports.php
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', 0);
 $page = "reports";
 include '../config/Connection.php';
 
 include '../security/checkAccess.php';
 checkAccess('animal_sales_report');
 include '../common/navbar.php';
-include '../common/chat_support.php';
 
 // --- 1. CONFIGURATION & INPUTS ---
 $limit = 50; // Rows per page
